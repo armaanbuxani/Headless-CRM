@@ -1,0 +1,19 @@
+# version control
+.git
+.gitignore
+
+# secrets — never bake these into an image layer
+.env
+
+# python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# docs & editor noise
+*.md
+docs/
+.DS_Store
+.vscode/
+.idea/
