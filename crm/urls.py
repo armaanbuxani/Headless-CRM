@@ -6,6 +6,7 @@ from crm.views import (
     ClientViewSet,
     CustomFieldDefViewSet,
     CustomFieldValueViewSet,
+    IngestView,
     LeadEventViewSet,
     SourceAdapterViewSet,
 )
@@ -21,5 +22,8 @@ router.register('custom-field-defs', CustomFieldDefViewSet)
 router.register('custom-field-values', CustomFieldValueViewSet)
 
 urlpatterns = [
+    # Listed before the router include so the slug is matched as part of this
+    # address rather than looked up as a resource.
+    path('ingest/<slug:slug>', IngestView.as_view(), name='ingest'),
     path('', include(router.urls)),
 ]

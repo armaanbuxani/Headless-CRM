@@ -1,6 +1,12 @@
-from rest_framework import viewsets
+from django.shortcuts import get_object_or_404
+from drf_spectacular.types import OpenApiTypes
+from drf_spectacular.utils import extend_schema
+from rest_framework import status, viewsets
 from rest_framework.exceptions import PermissionDenied
+from rest_framework.response import Response
+from rest_framework.views import APIView
 
+from crm.constants import LeadEventStatus
 from crm.filters import ActivityFilter, ClientFilter
 from crm.models import (
     Activity,
@@ -11,6 +17,7 @@ from crm.models import (
     SourceAdapter,
 )
 from crm.pagination import ActivityCursorPagination
+from crm.permissions import CanDeliverLeads
 from crm.serializers import (
     ActivitySerializer,
     ClientDetailSerializer,
@@ -20,6 +27,7 @@ from crm.serializers import (
     LeadEventSerializer,
     SourceAdapterSerializer,
 )
+from crm.services.ingest import ingest
 
 
 class ClientViewSet(viewsets.ModelViewSet):
@@ -91,3 +99,41 @@ class CustomFieldValueViewSet(viewsets.ModelViewSet):
     queryset = CustomFieldValue.objects.all()
     serializer_class = CustomFieldValueSerializer
     filterset_fields = ('client', 'field')
+
+
+@extend_schema(
+    request=OpenApiTypes.OBJECT,
+    responses={
+        201: OpenApiTypes.OBJECT,
+        202: OpenApiTypes.OBJECT,
+        404: OpenApiTypes.OBJECT,
+    },
+    description=(
+        'Deliver one lead. The payload is stored exactly as sent before any '
+        'parsing is attempted, so a mapping that turns out to be wrong can '
+        'be corrected and replayed rather than losing the lead.'
+    ),
+)
+class IngestView(APIView):
+    """The address a lead source posts to.
+
+    An unknown slug is the one delivery deliberately allowed to fail: storing
+    payloads for sources that do not exist would let anyone holding a key fill
+    the table, and a loud 404 means the sender retries and somebody notices.
+    """
+
+    permission_classes = [CanDeliverLeads]
+
+    def post(self, request, slug):
+        adapter = get_object_or_404(SourceAdapter, slug=slug.lower())
+        event = ingest(adapter, request.data)
+
+        created = event.status == LeadEventStatus.PROCESSED
+
+        return Response(
+            {'lead_event': str(event.id), 'status': event.status},
+            status=(
+                status.HTTP_201_CREATED if created
+                else status.HTTP_202_ACCEPTED
+            ),
+        )

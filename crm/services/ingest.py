@@ -1,0 +1,203 @@
+"""Receiving one lead.
+
+The order here is the whole point. The raw payload is saved first and commits
+on its own, so that a failure anywhere after it parks the lead rather than
+losing it — a mapping that turns out to be wrong in a month is replayed from
+these rows, and there is nothing to replay from if a parsing error rolled the
+payload back.
+
+Creating the client, assigning it and writing its timeline are a second,
+separate all-or-nothing block: a client with no timeline, or an assignment
+pointing at a client that was never created, is worse than nothing.
+"""
+
+import hashlib
+import json
+
+from django.db import transaction
+from django.utils import timezone
+
+from crm.constants import ActivityType, CustomFieldType, LeadEventStatus
+from crm.models import (
+    Activity,
+    Client,
+    CustomFieldDef,
+    CustomFieldValue,
+    LeadEvent,
+)
+from crm.services.assignment import next_agent
+from crm.services.mapping import apply_mapping
+from crm.services.phones import normalise_phone
+
+def fingerprint(source, payload):
+    """A stable short hash of one delivery.
+
+    Canonicalised first — sorted keys, no incidental spacing — so the same
+    lead sent again with its fields in a different order is still recognised
+    as the same delivery rather than a new one.
+    """
+    canonical = json.dumps(payload, sort_keys=True, separators=(',', ':'))
+    return hashlib.sha256(f'{source}\n{canonical}'.encode()).hexdigest()
+
+
+def ingest(adapter, payload):
+    """Take one delivery and turn it into a client. Returns the LeadEvent.
+
+    Never raises for an ordinary failure: the lead is parked with a reason
+    and the caller reports success, because the sender has done nothing wrong
+    and retrying would not help.
+    """
+    event = LeadEvent.objects.create(
+        source=adapter.slug,
+        raw_payload=payload,
+        fingerprint=fingerprint(adapter.slug, payload),
+    )
+
+    if _already_seen(event):
+        return _finish(event, LeadEventStatus.DUPLICATE)
+
+    try:
+        mapped = apply_mapping(payload, adapter.mapping)
+        fields = dict(mapped.fields)
+        phone = _normalise_phone(fields, adapter.default_region)
+
+        if not _is_contactable(fields, phone):
+            return _park(event, _nothing_usable(mapped))
+
+        with transaction.atomic():
+            agent = next_agent()
+            client = _create_client(adapter, fields, mapped.custom_fields, agent)
+    except Exception as exc:
+        return _park(event, _reason(exc))
+
+    return _finish(
+        event,
+        LeadEventStatus.PROCESSED,
+        client=client,
+        note='; '.join(
+            _phone_note(phone, adapter.default_region)
+            + _unresolved_note(mapped)
+        ),
+    )
+
+
+def _already_seen(event):
+    return (
+        LeadEvent.objects
+        .filter(source=event.source, fingerprint=event.fingerprint)
+        .exclude(pk=event.pk)
+        .exists()
+    )
+
+
+def _normalise_phone(fields, region):
+    """Rewrite the phone in place and hand back what happened."""
+    raw = fields.get('phone')
+    if not raw:
+        return None
+
+    result = normalise_phone(raw, region)
+    fields['phone'] = result.value
+    return result
+
+
+def _is_contactable(fields, phone):
+    """A name, an email, or a number somebody could actually ring.
+
+    "call me" survives in the phone field by design — an agent can read it
+    and work it out. But it is not a way to reach anyone, so a lead carrying
+    nothing else is parked rather than created and forgotten.
+    """
+    if fields.get('name') or fields.get('email'):
+        return True
+
+    return phone is not None and phone.normalised
+
+
+def _phone_note(phone, region):
+    """A number that arrived and could not be read is worth a note. An absent
+    one is not — normalise_phone reports failure for that too, and without
+    this guard every lead without a phone would look like a junk source.
+    """
+    if phone is not None and phone.value and not phone.normalised:
+        return [f'phone "{phone.value}" is not a valid number for {region}']
+
+    return []
+
+
+def _unresolved_note(mapped):
+    if not mapped.unresolved:
+        return []
+    return [f'no value found for {", ".join(sorted(mapped.unresolved))}']
+
+
+def _nothing_usable(mapped):
+    note = 'No name, phone or email could be read from this payload'
+    if mapped.unresolved:
+        note += f' (nothing found for {", ".join(sorted(mapped.unresolved))})'
+    return note
+
+
+def _reason(exc):
+    """Never empty.
+
+    A parked lead with no explanation is refused by the database, and plenty
+    of exceptions carry no message of their own.
+    """
+    return str(exc).strip() or exc.__class__.__name__
+
+
+def _create_client(adapter, fields, custom_fields, agent):
+    client = Client.objects.create(
+        source=adapter.slug,
+        uncontacted=True,
+        owner=agent,
+        **fields,
+    )
+
+    for name, value in custom_fields.items():
+        # Created on demand rather than dropped: losing a value because
+        # nobody defined a field for it is the thing this phase exists to
+        # prevent.
+        definition, _ = CustomFieldDef.objects.get_or_create(
+            name=name,
+            defaults={'type': CustomFieldType.TEXT},
+        )
+        CustomFieldValue.objects.create(
+            client=client,
+            field=definition,
+            value=value,
+        )
+
+    now = timezone.now()
+
+    # performed_by stays empty on both: the system did this, and claiming
+    # otherwise would poison the field that records who made a call.
+    Activity.objects.create(
+        client=client,
+        type=ActivityType.STATUS_CHANGE,
+        title=f'Lead received from {adapter.name}',
+        occurred_at=now,
+    )
+
+    if agent is not None:
+        Activity.objects.create(
+            client=client,
+            type=ActivityType.ASSIGNMENT,
+            title=f'Assigned to {agent.get_full_name() or agent.get_username()}',
+            occurred_at=now,
+        )
+
+    return client
+
+
+def _park(event, reason):
+    return _finish(event, LeadEventStatus.FAILED, note=reason)
+
+
+def _finish(event, status, client=None, note=''):
+    event.status = status
+    event.client = client
+    event.error = note
+    event.save(update_fields=['status', 'client', 'error', 'updated_at'])
+    return event

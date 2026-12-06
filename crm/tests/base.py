@@ -15,6 +15,7 @@ class ApiTestCase(APITestCase):
     CLIENTS_URL = '/v1/clients'
     ACTIVITIES_URL = '/v1/activities'
     ADAPTERS_URL = '/v1/adapters'
+    INGEST_URL = '/v1/ingest'
 
     @classmethod
     def setUpTestData(cls):
@@ -26,12 +27,19 @@ class ApiTestCase(APITestCase):
             name='Test — read and write',
             scope=ApiKeyScope.WRITE,
         )
+        _, cls.ingest_key = ApiKey.issue(
+            name='Test — deliver leads only',
+            scope=ApiKeyScope.INGEST,
+        )
 
     def as_read(self):
         self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.read_key}')
 
     def as_write(self):
         self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.write_key}')
+
+    def as_ingest(self):
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {self.ingest_key}')
 
     def as_anon(self):
         self.client.credentials()

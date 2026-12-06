@@ -197,11 +197,13 @@ def apply_mapping(payload, mapping):
             continue
 
         text = as_text(value)
-        if text is None:
+        if text is None or not text.strip():
+            # Present but useless. Reported rather than stored, so a client
+            # is never named three spaces.
             unresolved.append(destination)
             continue
 
-        fields[destination] = text
+        fields[destination] = text.strip()
 
     return MappedLead(fields, custom_fields, unresolved)
 
