@@ -15,6 +15,10 @@ AGENTS_GROUP_NAME = 'Agents'
 # Where a number arriving without a country code is assumed to be from.
 DEFAULT_PHONE_REGION = 'AE'
 
+# A sample payload is one lead, not a database export. The limit exists so a
+# careless paste cannot turn into a bill.
+MAX_SAMPLE_PAYLOAD_BYTES = 64 * 1024
+
 
 class ActivityType(models.TextChoices):
     """Every kind of entry that can appear on a client's timeline."""

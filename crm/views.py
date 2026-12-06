@@ -29,6 +29,13 @@ from crm.serializers import (
     SourceAdapterSerializer,
 )
 from crm.services.ingest import ReplayRefused, ingest, replay_lead_event
+from crm.services.suggest import (
+    NotASample,
+    RateLimited,
+    SampleTooLarge,
+    SuggestionUnavailable,
+    suggest_mapping,
+)
 
 
 class ClientViewSet(viewsets.ModelViewSet):
@@ -79,6 +86,43 @@ class SourceAdapterViewSet(viewsets.ModelViewSet):
     # Addressed by slug rather than id: the slug is already the public handle
     # for a source, and it is what appears in the URL the source posts to.
     lookup_field = 'slug'
+
+    @extend_schema(
+        request=OpenApiTypes.OBJECT,
+        responses={200: OpenApiTypes.OBJECT, 503: OpenApiTypes.OBJECT},
+        description=(
+            'Paste one sample payload and get a proposed mapping back. Every '
+            'path the model suggests is checked against that sample first, so '
+            'a rule that does not resolve is reported rather than returned. '
+            'Nothing is saved — the mapping comes back ready to PATCH onto an '
+            'adapter, which is a separate deliberate call.'
+        ),
+    )
+    @action(detail=False, methods=['post'])
+    def suggest(self, request):
+        try:
+            suggestion = suggest_mapping(request.data)
+        except (SampleTooLarge, NotASample) as exc:
+            raise ValidationError(str(exc)) from exc
+        except RateLimited as exc:
+            return Response(
+                {'detail': str(exc)},
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+            )
+        except SuggestionUnavailable as exc:
+            # One endpoint is unavailable. Everything else still works, which
+            # is the whole reason the model is not on the lead path.
+            return Response(
+                {'detail': str(exc)},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+            )
+
+        return Response({
+            'mapping': suggestion.mapping,
+            'accepted': [rule._asdict() for rule in suggestion.accepted],
+            'rejected': [rule._asdict() for rule in suggestion.rejected],
+            'usage': suggestion.usage,
+        })
 
 
 class LeadEventViewSet(viewsets.ReadOnlyModelViewSet):

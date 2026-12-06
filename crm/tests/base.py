@@ -17,6 +17,7 @@ class ApiTestCase(APITestCase):
     ADAPTERS_URL = '/v1/adapters'
     INGEST_URL = '/v1/ingest'
     LEAD_EVENTS_URL = '/v1/lead-events'
+    SUGGEST_URL = '/v1/adapters/suggest'
 
     @classmethod
     def setUpTestData(cls):

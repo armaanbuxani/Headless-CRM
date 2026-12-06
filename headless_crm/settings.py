@@ -23,6 +23,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 env = environ.Env(
     DJANGO_DEBUG=(bool, False),
     DJANGO_ALLOWED_HOSTS=(list, []),
+    OPENAI_API_KEY=(str, ''),
+    OPENAI_MODEL=(str, 'gpt-5-mini'),
+    OPENAI_TIMEOUT_SECONDS=(int, 30),
 )
 
 
@@ -180,3 +183,13 @@ MAILERS = {
         'BACKEND': 'django.core.mail.backends.console.EmailBackend',
     },
 }
+
+
+# Mapping suggestions
+# The model is called once, when a lead source is first connected, and never
+# on the path a lead travels. An absent key disables that one endpoint and
+# nothing else — every other route works with no key at all.
+
+OPENAI_API_KEY = env('OPENAI_API_KEY')
+OPENAI_MODEL = env('OPENAI_MODEL')
+OPENAI_TIMEOUT_SECONDS = env('OPENAI_TIMEOUT_SECONDS')
