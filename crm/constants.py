@@ -1,5 +1,20 @@
 from django.db import models
 
+# Canonical Client fields an adapter may write to. uncontacted is always true
+# for a new lead, owner is decided by round-robin and source comes from the
+# adapter slug — none of the three are a stranger's to set.
+MAPPABLE_CLIENT_FIELDS = frozenset({'name', 'email', 'phone', 'notes'})
+
+# Anything else an adapter wants to keep: "custom:Property Reference".
+CUSTOM_FIELD_PREFIX = 'custom:'
+
+# Leads are shared between the members of this Django group — a group rather
+# than every active user, so the admin account never gets handed a lead.
+AGENTS_GROUP_NAME = 'Agents'
+
+# Where a number arriving without a country code is assumed to be from.
+DEFAULT_PHONE_REGION = 'AE'
+
 
 class ActivityType(models.TextChoices):
     """Every kind of entry that can appear on a client's timeline."""

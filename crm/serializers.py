@@ -9,6 +9,7 @@ from crm.models import (
     LeadEvent,
     SourceAdapter,
 )
+from crm.services.mapping import MappingError, check_mapping
 
 # Set by the system on every model, never accepted from a caller.
 READ_ONLY = ('id', 'created_at', 'updated_at')
@@ -95,22 +96,15 @@ class SourceAdapterSerializer(serializers.ModelSerializer):
         }
 
     def validate_mapping(self, value):
-        """A lookup of destination -> path into the payload.
+        """Shape, destinations and path syntax, all refused at save time.
 
-        Anything else — most importantly the {"from": ..., "to": ...} list
-        this replaced — is refused outright, so the two shapes can never
-        quietly coexist in the table.
+        The rules live in the service layer; this only turns a refusal into
+        a 400 so a typo never reaches a lead at three in the morning.
         """
-        if not isinstance(value, dict):
-            raise serializers.ValidationError(
-                'Must be an object of {"destination": "path.into.payload"}.'
-            )
-
-        for destination, path in value.items():
-            if not isinstance(path, str) or not path.strip():
-                raise serializers.ValidationError(
-                    f'Path for "{destination}" must be a non-empty string.'
-                )
+        try:
+            check_mapping(value)
+        except MappingError as exc:
+            raise serializers.ValidationError(str(exc)) from exc
 
         return value
 
