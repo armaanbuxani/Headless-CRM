@@ -24,10 +24,15 @@ from crm.models import (
     CustomFieldDef,
     CustomFieldValue,
     LeadEvent,
+    SourceAdapter,
 )
 from crm.services.assignment import next_agent
 from crm.services.mapping import apply_mapping
 from crm.services.phones import normalise_phone
+
+class ReplayRefused(ValueError):
+    """A replay that would change nothing, or would change the wrong thing."""
+
 
 def fingerprint(source, payload):
     """A stable short hash of one delivery.
@@ -155,19 +160,7 @@ def _create_client(adapter, fields, custom_fields, agent):
         **fields,
     )
 
-    for name, value in custom_fields.items():
-        # Created on demand rather than dropped: losing a value because
-        # nobody defined a field for it is the thing this phase exists to
-        # prevent.
-        definition, _ = CustomFieldDef.objects.get_or_create(
-            name=name,
-            defaults={'type': CustomFieldType.TEXT},
-        )
-        CustomFieldValue.objects.create(
-            client=client,
-            field=definition,
-            value=value,
-        )
+    _write_custom_fields(client, custom_fields)
 
     now = timezone.now()
 
@@ -187,6 +180,117 @@ def _create_client(adapter, fields, custom_fields, agent):
             title=f'Assigned to {agent.get_full_name() or agent.get_username()}',
             occurred_at=now,
         )
+
+    return client
+
+
+def _write_custom_fields(client, custom_fields):
+    """Definitions are created on demand rather than dropped: losing a value
+    because nobody had defined a field for it is the thing this phase exists
+    to prevent. Values are updated in place so a replay does not collide with
+    the one value per client per field rule.
+    """
+    for name, value in custom_fields.items():
+        definition, _ = CustomFieldDef.objects.get_or_create(
+            name=name,
+            defaults={'type': CustomFieldType.TEXT},
+        )
+        CustomFieldValue.objects.update_or_create(
+            client=client,
+            field=definition,
+            defaults={'value': value},
+        )
+
+
+def replay_lead_event(event):
+    """Re-run the *current* mapping over a payload already held.
+
+    This is what saving the raw payload before parsing it was for. A mapping
+    that pointed at the wrong field for a week is corrected once, and every
+    stored delivery is run through it again.
+
+    Unlike ingest, the whole thing is one transaction: the stored payload is
+    already committed and in no danger, so there is nothing to protect it
+    from. A replay either applies completely or changes nothing at all.
+    """
+    if event.status == LeadEventStatus.DUPLICATE:
+        _refuse(
+            event,
+            'A repeat delivery cannot be replayed — the original holds the '
+            'client, so replaying this one would create a second.',
+        )
+
+    adapter = SourceAdapter.objects.filter(slug=event.source).first()
+    if adapter is None:
+        _refuse(event, f'No adapter named "{event.source}" exists any more.')
+
+    try:
+        mapped = apply_mapping(event.raw_payload, adapter.mapping)
+    except Exception as exc:
+        _refuse(event, _reason(exc))
+
+    fields = dict(mapped.fields)
+    phone = _normalise_phone(fields, adapter.default_region)
+
+    # The client and its history stay exactly as they were. A replay that
+    # cannot produce a usable lead is a no-op, not a demolition.
+    if event.client is None:
+        # Creating: the lead has to be worth creating in the first place.
+        if not _is_contactable(fields, phone):
+            _refuse(event, _nothing_usable(mapped))
+    elif not fields and not mapped.custom_fields:
+        # Updating: this client has already proved it is worth having. The
+        # only thing left to refuse is a mapping that produces nothing at all
+        # — a notes-only correction is perfectly legitimate.
+        _refuse(event, 'The current mapping produces nothing from this payload.')
+
+    note = '; '.join(
+        _phone_note(phone, adapter.default_region) + _unresolved_note(mapped)
+    )
+
+    with transaction.atomic():
+        if event.client is None:
+            agent = next_agent()
+            client = _create_client(adapter, fields, mapped.custom_fields, agent)
+        else:
+            client = _remap_client(adapter, event.client, fields, mapped.custom_fields)
+
+        return _finish(event, LeadEventStatus.PROCESSED, client=client, note=note)
+
+
+def _refuse(event, reason):
+    """Record why, and change nothing else.
+
+    Replaying two hundred leads and finding thirty refused is only useful if
+    the reasons are in the table rather than scattered across two hundred HTTP
+    responses. The cost is that "a refused replay changes nothing" becomes
+    "changes nothing except a note saying why".
+    """
+    event.error = reason
+    event.save(update_fields=['error', 'updated_at'])
+    raise ReplayRefused(reason)
+
+
+def _remap_client(adapter, client, fields, custom_fields):
+    """Overwrite what the mapping produces and nothing else.
+
+    The owner, uncontacted and anything else an agent has touched are left
+    alone — a replay must not reassign a lead Priya has already called, or
+    mark it uncontacted again. A field the mapping no longer resolves keeps
+    whatever it had rather than being blanked.
+    """
+    for name, value in fields.items():
+        setattr(client, name, value)
+    client.save(update_fields=[*fields, 'updated_at'])
+
+    _write_custom_fields(client, custom_fields)
+
+    Activity.objects.create(
+        client=client,
+        type=ActivityType.REPLAY,
+        title=f'Re-mapped from the stored {adapter.name} payload',
+        occurred_at=timezone.now(),
+    )
 
     return client
 

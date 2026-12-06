@@ -2,7 +2,8 @@ from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import extend_schema
 from rest_framework import status, viewsets
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.decorators import action
+from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -27,7 +28,7 @@ from crm.serializers import (
     LeadEventSerializer,
     SourceAdapterSerializer,
 )
-from crm.services.ingest import ingest
+from crm.services.ingest import ReplayRefused, ingest, replay_lead_event
 
 
 class ClientViewSet(viewsets.ModelViewSet):
@@ -87,6 +88,27 @@ class LeadEventViewSet(viewsets.ReadOnlyModelViewSet):
     queryset = LeadEvent.objects.all()
     serializer_class = LeadEventSerializer
     filterset_fields = ('source', 'client')
+
+    @extend_schema(
+        request=None,
+        responses={200: LeadEventSerializer},
+        description=(
+            'Re-run the adapter\'s current mapping over this stored payload. '
+            'Correct a mapping that was wrong, replay, and the lead is right '
+            'again without anybody re-entering it.'
+        ),
+    )
+    @action(detail=True, methods=['post'])
+    def replay(self, request, pk=None):
+        try:
+            event = replay_lead_event(self.get_object())
+        except ReplayRefused as exc:
+            # Refusing is an ordinary answer here, not a server fault: the
+            # caller asked for something that would change nothing or change
+            # the wrong thing.
+            raise ValidationError(str(exc)) from exc
+
+        return Response(self.get_serializer(event).data)
 
 
 class CustomFieldDefViewSet(viewsets.ModelViewSet):

@@ -28,6 +28,7 @@ class ActivityType(models.TextChoices):
     CONTENT_PAGE = 'CONTENT_PAGE', 'Content page'
     STATUS_CHANGE = 'STATUS_CHANGE', 'Status change'
     ASSIGNMENT = 'ASSIGNMENT', 'Assignment'
+    REPLAY = 'REPLAY', 'Re-mapped from the stored payload'
 
 
 # An activity written *about* something that happened can be corrected later.
