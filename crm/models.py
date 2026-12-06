@@ -10,6 +10,7 @@ from crm.constants import (
     ActivityType,
     ApiKeyScope,
     CustomFieldType,
+    LeadEventStatus,
 )
 
 
@@ -88,6 +89,37 @@ class Activity(BaseModel):
         return self.type in EDITABLE_ACTIVITY_TYPES
 
 
+class SourceAdapter(BaseModel):
+    """How to read one third party's payload.
+
+    The mapping is configuration, not code — a new lead source is a row in
+    this table, never a deploy.
+    """
+
+    # Appears in the address the source posts to: /v1/ingest/<slug>
+    slug = models.SlugField(max_length=64, unique=True)
+    name = models.CharField(max_length=128)
+    # Which country to assume for a number that arrives in local form.
+    default_region = models.CharField(max_length=2, default='AE')
+    # {"name": "enquirer.fullName", "phone": "enquirer.mobileNo"} — the key is
+    # the field it lands in, the value is where to find it in the payload.
+    # Empty is valid: an adapter is created first and filled in afterwards.
+    mapping = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ['slug']
+
+    def __str__(self):
+        return self.name
+
+    def save(self, *args, **kwargs):
+        # The slug is the address a source posts to, so it has one canonical
+        # form. Lowercased here rather than at the serialiser so the admin
+        # and the mapping helper cannot create an adapter that is unreachable.
+        self.slug = self.slug.lower()
+        return super().save(*args, **kwargs)
+
+
 class LeadEvent(BaseModel):
     """An inbound payload stored verbatim, before any parsing is attempted."""
 
@@ -100,9 +132,35 @@ class LeadEvent(BaseModel):
         on_delete=models.SET_NULL,
         related_name='lead_events',
     )
+    status = models.CharField(
+        max_length=16,
+        choices=LeadEventStatus.choices,
+        default=LeadEventStatus.RECEIVED,
+    )
+    error = models.TextField(blank=True, default='')
+    # Derived from the source and the payload so a resend can be recognised.
+    # Not unique — a repeat is stored and marked, never rejected.
+    fingerprint = models.CharField(max_length=64, blank=True, default='')
 
     class Meta:
         ordering = ['-created_at']
+        indexes = [
+            models.Index(fields=['source', 'fingerprint']),
+        ]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(status__in=LeadEventStatus.values),
+                name='lead_event_status_valid',
+            ),
+            # A parked lead is only useful if you can see why it parked.
+            models.CheckConstraint(
+                condition=(
+                    ~models.Q(status=LeadEventStatus.FAILED)
+                    | ~models.Q(error='')
+                ),
+                name='failed_lead_event_has_a_reason',
+            ),
+        ]
 
     def __str__(self):
         return f'{self.source} @ {self.created_at:%Y-%m-%d %H:%M}'

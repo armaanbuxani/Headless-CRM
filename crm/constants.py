@@ -25,6 +25,20 @@ EDITABLE_ACTIVITY_TYPES = frozenset({
 })
 
 
+class LeadEventStatus(models.TextChoices):
+    """How far a stored payload got.
+
+    DUPLICATE exists only because repeat deliveries are kept rather than
+    dropped — without it they would sit as RECEIVED forever and look like a
+    backlog of unprocessed leads.
+    """
+
+    RECEIVED = 'RECEIVED', 'Received'
+    PROCESSED = 'PROCESSED', 'Processed'
+    FAILED = 'FAILED', 'Failed'
+    DUPLICATE = 'DUPLICATE', 'Duplicate'
+
+
 class CustomFieldType(models.TextChoices):
     """The shapes a user-defined field can take."""
 
@@ -35,7 +49,14 @@ class CustomFieldType(models.TextChoices):
 
 
 class ApiKeyScope(models.TextChoices):
-    """What a key is allowed to do. READ is for the widget, WRITE for MCP."""
+    """What a key is allowed to do.
+
+    READ is for the widget, WRITE for MCP. INGEST is for a third party that
+    may deliver leads and nothing else — that key lives inside their system,
+    pasted in by someone we don't employ, so it carries as little authority
+    as it possibly can.
+    """
 
     READ = 'READ', 'Read only'
     WRITE = 'WRITE', 'Read and write'
+    INGEST = 'INGEST', 'Deliver leads only'

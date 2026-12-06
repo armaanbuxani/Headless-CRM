@@ -1,0 +1,11 @@
+{
+  "form_response": {
+    "submitted_at": "2026-12-01T14:32:11Z",
+    "answers": [
+      {"field": {"ref": "name_q"}, "type": "text", "text": "Fatima Al-Rashid"},
+      {"field": {"ref": "email_q"}, "type": "email", "email": "fatima.r@example.ae"},
+      {"field": {"ref": "phone_q"}, "type": "phone_number", "phone_number": "+971501234567"},
+      {"field": {"ref": "budget_q"}, "type": "number", "number": 2500000}
+    ]
+  }
+}

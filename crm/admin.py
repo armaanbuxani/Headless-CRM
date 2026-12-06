@@ -7,6 +7,7 @@ from crm.models import (
     CustomFieldDef,
     CustomFieldValue,
     LeadEvent,
+    SourceAdapter,
 )
 
 
@@ -24,11 +25,17 @@ class ActivityAdmin(admin.ModelAdmin):
     search_fields = ('title', 'body')
 
 
+@admin.register(SourceAdapter)
+class SourceAdapterAdmin(admin.ModelAdmin):
+    list_display = ('slug', 'name', 'default_region', 'created_at')
+    search_fields = ('slug', 'name')
+
+
 @admin.register(LeadEvent)
 class LeadEventAdmin(admin.ModelAdmin):
-    list_display = ('source', 'client', 'created_at')
-    list_filter = ('source',)
-    readonly_fields = ('source', 'raw_payload')
+    list_display = ('source', 'status', 'client', 'created_at')
+    list_filter = ('status', 'source')
+    readonly_fields = ('source', 'raw_payload', 'status', 'error', 'fingerprint')
 
 
 @admin.register(CustomFieldDef)

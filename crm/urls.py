@@ -7,6 +7,7 @@ from crm.views import (
     CustomFieldDefViewSet,
     CustomFieldValueViewSet,
     LeadEventViewSet,
+    SourceAdapterViewSet,
 )
 
 # No trailing slashes: a URL handed to a third party should not depend on a
@@ -14,6 +15,7 @@ from crm.views import (
 router = DefaultRouter(trailing_slash=False)
 router.register('clients', ClientViewSet)
 router.register('activities', ActivityViewSet)
+router.register('adapters', SourceAdapterViewSet)
 router.register('lead-events', LeadEventViewSet)
 router.register('custom-field-defs', CustomFieldDefViewSet)
 router.register('custom-field-values', CustomFieldValueViewSet)

@@ -8,6 +8,7 @@ from crm.models import (
     CustomFieldDef,
     CustomFieldValue,
     LeadEvent,
+    SourceAdapter,
 )
 from crm.pagination import ActivityCursorPagination
 from crm.serializers import (
@@ -17,6 +18,7 @@ from crm.serializers import (
     CustomFieldDefSerializer,
     CustomFieldValueSerializer,
     LeadEventSerializer,
+    SourceAdapterSerializer,
 )
 
 
@@ -58,6 +60,16 @@ class ActivityViewSet(viewsets.ModelViewSet):
                 f'be edited — the timeline records what was actually sent.'
             )
         serializer.save()
+
+
+class SourceAdapterViewSet(viewsets.ModelViewSet):
+    """Configuration, not data. One row per lead source."""
+
+    queryset = SourceAdapter.objects.all()
+    serializer_class = SourceAdapterSerializer
+    # Addressed by slug rather than id: the slug is already the public handle
+    # for a source, and it is what appears in the URL the source posts to.
+    lookup_field = 'slug'
 
 
 class LeadEventViewSet(viewsets.ReadOnlyModelViewSet):
