@@ -46,6 +46,28 @@ class Client(BaseModel):
 
     class Meta:
         ordering = ['-created_at']
+        indexes = [
+            # For an owner's own uncontacted leads, newest first. The owner is
+            # matched exactly so it comes first; the date is the sort so it comes
+            # second, kept newest-first. Partial because almost every client has
+            # been contacted — storing only the ones that have not keeps this to
+            # the few thousand rows anyone actually queries, and a row leaves the
+            # index as soon as someone makes contact.
+            models.Index(
+                fields=['owner', '-created_at'],
+                condition=models.Q(uncontacted=True),
+                name='client_owner_uncontacted_idx',
+            ),
+            # For every uncontacted lead agency-wide, newest first. Filed by date
+            # alone, so the newest across everyone are simply the first entries —
+            # the index above files by agent first, which means answering the same
+            # question through it would mean visiting every agent and merging.
+            models.Index(
+                fields=['-created_at'],
+                condition=models.Q(uncontacted=True),
+                name='client_uncontacted_date_idx',
+            ),
+        ]
 
     def __str__(self):
         return self.name
@@ -73,6 +95,16 @@ class Activity(BaseModel):
 
     class Meta:
         ordering = ['-occurred_at']
+        indexes = [
+            # For "the newest activities of one kind", the shape every timeline
+            # and feed asks for. The kind is matched exactly, so it comes first;
+            # the date is both filtered and sorted on, so it comes second, kept
+            # newest-first so the rows are already in the order they're wanted.
+            models.Index(
+                fields=['type', '-occurred_at'],
+                name='activity_type_date_idx',
+            ),
+        ]
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(type__in=ActivityType.values),
