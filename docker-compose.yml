@@ -27,5 +27,12 @@ services:
       db:
         condition: service_healthy
 
+  demo:
+    image: nginx:stable-alpine
+    volumes:
+      - ./demo:/usr/share/nginx/html:ro
+    ports:
+      - "8080:80"
+
 volumes:
   pgdata:

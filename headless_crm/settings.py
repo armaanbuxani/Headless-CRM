@@ -23,6 +23,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 env = environ.Env(
     DJANGO_DEBUG=(bool, False),
     DJANGO_ALLOWED_HOSTS=(list, []),
+    DJANGO_CORS_ALLOWED_ORIGINS=(list, []),
     OPENAI_API_KEY=(str, ''),
     OPENAI_MODEL=(str, 'gpt-5-mini'),
     OPENAI_TIMEOUT_SECONDS=(int, 30),
@@ -50,11 +51,13 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'rest_framework',
     'django_filters',
+    'corsheaders',
     'drf_spectacular',
     'crm',
 ]
 
 MIDDLEWARE = [
+    'corsheaders.middleware.CorsMiddleware',
     'django.middleware.security.SecurityMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
     'django.middleware.common.CommonMiddleware',
@@ -138,6 +141,17 @@ SPECTACULAR_SETTINGS = {
 }
 
 
+
+# Cross-origin requests
+# A browser will not let a page on one origin read a response from another
+# unless that other origin says so, and the widget lives on someone else's
+# page. Empty by default: a deployment opts into this, it never inherits it.
+# Not narrowed by route — the key scope is what enforces authority here, and
+# no cookies are involved, so per-route CORS would buy nothing.
+
+CORS_ALLOWED_ORIGINS = env('DJANGO_CORS_ALLOWED_ORIGINS')
+
+
 # Password validation
 # https://docs.djangoproject.com/en/6.1/ref/settings/#auth-password-validators
 
@@ -173,6 +187,11 @@ USE_TZ = True
 # https://docs.djangoproject.com/en/6.1/howto/static-files/
 
 STATIC_URL = 'static/'
+
+# The widget is shipped by us, not copied into the customer's site: they paste
+# one <script> tag and a fix reaches every host at once. A classic script tag
+# is exempt from the cross-origin rule, so this file itself needs no CORS.
+STATICFILES_DIRS = [BASE_DIR / 'static']
 
 
 # Email

@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Marina Heights Properties — Intranet</title>
+    <link
+      rel="stylesheet"
+      href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700&display=swap"
+    />
+    <style>
+      /* The agency's own intranet. Nothing here is ours, and none of it has
+         database access — it holds a read-only key and nothing else. */
+      :root {
+        --bg: #f1f3f6;
+        --surface: #ffffff;
+        --ink: #1b2130;
+        --muted: #6b7686;
+        --line: #dde2e9;
+        --brand: #2d4a8a;
+        --brand-soft: #eaf0fb;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: "Archivo", ui-sans-serif, system-ui, sans-serif;
+        line-height: 1.5;
+      }
+      .top {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        flex-wrap: wrap;
+        background: var(--surface);
+        border-bottom: 1px solid var(--line);
+        padding: 10px 16px;
+      }
+      .logo {
+        width: 24px; height: 24px; border-radius: 6px;
+        background: var(--brand); color: #fff;
+        font-size: 11px; font-weight: 700;
+        display: grid; place-items: center; flex: none;
+      }
+      .brandname { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
+      .who {
+        margin-left: auto; display: flex; align-items: center; gap: 8px;
+        font-size: 13px; color: var(--muted);
+      }
+      .avatar {
+        width: 24px; height: 24px; border-radius: 50%;
+        background: var(--brand-soft); color: var(--brand);
+        font-size: 10px; font-weight: 700;
+        display: grid; place-items: center;
+      }
+      nav {
+        display: flex; gap: 20px; flex-wrap: wrap;
+        background: var(--surface);
+        border-bottom: 1px solid var(--line);
+        padding: 0 16px;
+      }
+      nav a {
+        font-size: 14px; color: var(--muted); text-decoration: none;
+        padding: 10px 0; border-bottom: 2px solid transparent;
+      }
+      nav a.on { color: var(--ink); font-weight: 600; border-bottom-color: var(--brand); }
+      main { max-width: 1040px; margin: 0 auto; padding: 20px 16px 90px; display: grid; gap: 18px; }
+      h1 { font-size: 20px; font-weight: 600; margin: 0; }
+      .sub { font-size: 13px; color: var(--muted); margin: 2px 0 0; }
+      .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+      .tile { background: var(--surface); border: 1px solid var(--line); border-radius: 9px; padding: 11px 13px; min-width: 0; }
+      .tile dt { font-size: 12px; color: var(--muted); margin: 0 0 3px; }
+      .tile dd { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+      .cols { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+      @media (max-width: 760px) { .cols { grid-template-columns: 1fr; } }
+      .sect {
+        font-size: 12px; font-weight: 700; letter-spacing: 0.07em;
+        text-transform: uppercase; color: var(--muted); margin: 0 0 8px;
+      }
+      aside { background: var(--surface); border: 1px solid var(--line); border-radius: 9px; padding: 12px 13px; }
+      aside ul { margin: 0; padding: 0; list-style: none; display: grid; gap: 10px; }
+      aside li { font-size: 13px; padding-left: 10px; border-left: 2px solid var(--brand-soft); }
+      aside time { display: block; font-size: 11px; color: var(--muted); }
+
+      /* Demo scaffolding. Not part of the intranet — it exists so the host
+         page can be made hostile on camera without editing a file. */
+      .demobar {
+        position: fixed; left: 0; right: 0; bottom: 0; z-index: 9;
+        display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+        background: #14171c; color: #cbd2dc;
+        padding: 9px 16px; font-size: 12px;
+      }
+      .demobar button {
+        appearance: none; border: 1px solid #39414d; background: #1f242c;
+        color: #e9ebef; font: inherit; padding: 5px 10px; border-radius: 6px; cursor: pointer;
+      }
+      .demobar button[aria-pressed="true"] { background: #7a2714; border-color: #a93a20; color: #ffd9cc; }
+      .demobar span { color: #78818f; }
+    </style>
+  </head>
+  <body>
+    <div class="top">
+      <span class="logo">MH</span>
+      <span class="brandname">Marina Heights Properties</span>
+      <span class="who"><span class="avatar">FA</span>Fatima A.</span>
+    </div>
+
+    <nav>
+      <a href="#">Dashboard</a>
+      <a href="#" class="on">Enquiries</a>
+      <a href="#">Listings</a>
+      <a href="#">Viewings</a>
+      <a href="#">Commissions</a>
+    </nav>
+
+    <main>
+      <div>
+        <h1>Enquiries</h1>
+        <p class="sub">Thursday, 11 December</p>
+      </div>
+
+      <dl class="tiles">
+        <div class="tile"><dt>Active listings</dt><dd>214</dd></div>
+        <div class="tile"><dt>Viewings this week</dt><dd>38</dd></div>
+        <div class="tile"><dt>Pipeline</dt><dd>AED 4.2M</dd></div>
+      </dl>
+
+      <div class="cols">
+        <section>
+          <h2 class="sect">New enquiries</h2>
+          <!-- This tag is the entire integration. The widget appears right here. -->
+          <script
+            src="http://localhost:8000/static/widget.js"
+            data-key="PASTE_READ_KEY_HERE"
+            data-api="http://localhost:8000"
+            data-limit="6"
+            defer
+          ></script>
+        </section>
+
+        <aside>
+          <h2 class="sect">Reminders</h2>
+          <ul>
+            <li>Trakheesi permits expire for 3 Dubai Marina listings<time>Friday</time></li>
+            <li>Q4 commission statements published<time>2 days ago</time></li>
+            <li>Viewing reports due in the shared drive by 6pm<time>Daily</time></li>
+          </ul>
+        </aside>
+      </div>
+    </main>
+
+    <div class="demobar">
+      <button id="hostile" type="button" aria-pressed="false">Host CSS: normal</button>
+      <span>Demo control, not part of the intranet. Turn it on and watch the widget not move.</span>
+    </div>
+
+    <script>
+      // Deliberately hostile, and aimed at the element types and class names the
+      // widget uses. Without a shadow root this would tear the widget apart.
+      (function () {
+        var sheet = document.createElement("style");
+        sheet.textContent =
+          ".top, .top *, nav, nav *, main, main * {" +
+          "font-family:'Comic Sans MS','Chalkboard SE',cursive !important;" +
+          "color:#c0121f !important; letter-spacing:1.4px !important;" +
+          "text-transform:uppercase !important; line-height:2 !important; }" +
+          "main div, main li, main section { background:#f7ff4d !important;" +
+          "border:2px dashed #16a30d !important; border-radius:0 !important; }" +
+          "main span { background:#00e5ff !important; display:block !important; }" +
+          ".lead,.card,.badge,.time,.name { float:left !important; opacity:.35 !important; }";
+        var on = false;
+        var btn = document.getElementById("hostile");
+        btn.addEventListener("click", function () {
+          on = !on;
+          if (on) document.head.appendChild(sheet);
+          else if (sheet.parentNode) sheet.parentNode.removeChild(sheet);
+          btn.setAttribute("aria-pressed", String(on));
+          btn.textContent = "Host CSS: " + (on ? "hostile" : "normal");
+        });
+      })();
+    </script>
+  </body>
+</html>
