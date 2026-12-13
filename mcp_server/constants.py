@@ -28,3 +28,9 @@ MAX_PAGE_SIZE = 50
 # ceiling and reduces anything larger, so this is a default rather than a cap
 # — that constant lives in the CRM, and this package cannot import it.
 DEFAULT_TIMELINE_LENGTH = 20
+
+# How many agents the statistics tool forwards by default. The CRM returns
+# every one of them — 252 of them is 19 KB, roughly 4,900 tokens — and the
+# question is almost always "who is worst", which the busiest few answer just
+# as well for a fifteenth of the cost.
+DEFAULT_AGENT_BREAKDOWN = 10

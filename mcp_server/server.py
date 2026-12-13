@@ -20,6 +20,7 @@ from mcp_server import api
 from mcp_server.constants import (
     API_KEY_VAR,
     API_URL_VAR,
+    DEFAULT_AGENT_BREAKDOWN,
     DEFAULT_PAGE_SIZE,
     DEFAULT_TIMELINE_LENGTH,
     SERVER_NAME,
@@ -208,6 +209,54 @@ async def list_agents(
     )
 
     return {'agents': agents, 'next_cursor': next_cursor}
+
+
+@mcp.tool()
+async def get_stats(
+    since: str | None = None,
+    agents: int = DEFAULT_AGENT_BREAKDOWN,
+) -> dict[str, object]:
+    """How the agency is doing: counts, not lists of clients.
+
+    Use this for "how many" questions — the size of the backlog, how many
+    leads came in, which agents are sitting on the most. For *which* clients,
+    use `list_clients`: counting the rows it returns is both slower and wrong,
+    because it pages and never reports a total.
+
+    Two kinds of number come back and they answer different questions.
+    Anything named `arrived_in_window` counts leads created inside the window.
+    Anything named `uncontacted_now` is the backlog as it stands at this
+    moment and ignores the window entirely — an eighteen-month-old lead
+    nobody has called still counts.
+
+    Args:
+        since: ISO-8601 timestamp. Arrival counts start here. Left out, the
+            CRM uses its own default and tells you in `since` what it chose.
+        agents: How many agents to include in the breakdown, busiest first.
+            The CRM holds a few hundred; sending them all is large and rarely
+            what was wanted. Raise it if the agent you care about is not in
+            the list, or set it high to get everyone.
+
+    `by_agent` is the busiest `agents` of them, and `agents_total` says how
+    many exist — so a short list is not mistaken for the whole agency. Every
+    other figure is complete and counted by the database, including
+    `unassigned`, which holds any leads belonging to nobody.
+    """
+    stats = await api.get('/stats', {'since': since} if since else None)
+
+    # Sorted on the name as well, so agents holding the same number come back
+    # in the same order every time rather than however the rows arrived.
+    ranked = sorted(
+        stats['by_agent'],
+        key=lambda agent: (-agent['uncontacted_now'], agent['name']),
+    )
+
+    return {
+        **stats,
+        'by_agent': ranked[:max(0, agents)],
+        'agents_shown': len(ranked[:max(0, agents)]),
+        'agents_total': len(ranked),
+    }
 
 
 @mcp.tool()
