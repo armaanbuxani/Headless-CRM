@@ -1,0 +1,23 @@
+{
+  "mcpServers": {
+    "headless-crm": {
+      "type": "stdio",
+      "command": "docker",
+      "args": [
+        "compose",
+        "-f",
+        "/Users/armaanbuxani/Projects/Headless-CRM/docker-compose.yml",
+        "--project-directory",
+        "/Users/armaanbuxani/Projects/Headless-CRM",
+        "run",
+        "--rm",
+        "-T",
+        "mcp",
+        "python",
+        "-m",
+        "mcp_server.server"
+      ],
+      "env": {}
+    }
+  }
+}

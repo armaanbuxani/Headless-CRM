@@ -27,6 +27,21 @@ services:
       db:
         condition: service_healthy
 
+  mcp:
+    build:
+      context: .
+      dockerfile: mcp_server/Dockerfile
+    # Launched by `docker compose run`, never by `up` — the MCP client owns
+    # the process lifecycle, so there is no idle container to keep alive.
+    profiles: ["mcp"]
+    environment:
+      CRM_API_URL: http://web:8000/v1
+      CRM_API_KEY: ${MCP_API_KEY}
+    volumes:
+      - .:/app
+    depends_on:
+      - web
+
   demo:
     image: nginx:stable-alpine
     volumes:
