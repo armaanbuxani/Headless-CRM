@@ -10,8 +10,11 @@ import logging
 import os
 import sys
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from typing import Literal
 
 from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from mcp_server import api
 from mcp_server.constants import (
@@ -205,6 +208,81 @@ async def list_agents(
     )
 
     return {'agents': agents, 'next_cursor': next_cursor}
+
+
+@mcp.tool()
+async def log_activity(
+    client_id: str,
+    type: Literal['PHONE_CALL', 'MESSAGE', 'MEETING', 'NOTE'],
+    title: str | None = None,
+    body: str | None = None,
+    occurred_at: str | None = None,
+    performed_by: int | None = None,
+) -> dict[str, object]:
+    """Record something that happened with a client, on their timeline.
+
+    Each call writes one entry. Calling it twice writes two — there is no
+    deduplication, so do not repeat a call to be sure it landed; read the
+    client back instead.
+
+    Logging a phone call, message or meeting means somebody has now been in
+    touch, so a client who was an uncontacted lead stops being one and drops
+    out of the lead inbox. A note does not do this: a note is something
+    recorded *about* a client rather than said *to* them, and a lead you have
+    only made notes about is still waiting to hear from you.
+
+    Args:
+        client_id: The client's id, a UUID, from any other tool's results.
+        type: What happened. PHONE_CALL, MESSAGE and MEETING are contact and
+            retire a lead; NOTE is an internal record and does not.
+        title: A short line for the timeline. Left out, it falls back to the
+            name of the type.
+        body: Anything worth keeping in full — what was discussed, what was
+            agreed.
+        occurred_at: ISO-8601 timestamp of when it happened. Defaults to now.
+            Use it for a call being written up later, or a meeting booked for
+            a date in the future.
+        performed_by: The id of the agent who did it, if that is known. Leave
+            it out rather than guessing: this field records who made the call,
+            and a guess in it is worse than a blank.
+
+    Returns the entry that was written, and the client as they now stand —
+    `uncontacted` and `last_activity_at` — so the effect of the write is
+    visible without asking again.
+    """
+    activity = await api.post('/activities', {
+        'client': client_id,
+        'type': type,
+        'title': title or '',
+        'body': body or '',
+        'occurred_at': occurred_at or datetime.now(UTC).isoformat(),
+        'performed_by': performed_by,
+    })
+
+    try:
+        client = await api.get(f'/clients/{client_id}', {'activities': 0})
+    except ToolError as unreadable:
+        # The entry exists. Reporting a failure here would invite the model to
+        # try again and log the same call twice, which is the one mistake this
+        # tool cannot take back.
+        return {
+            'activity': activity,
+            'client': None,
+            'note': (
+                'The entry was written. The client could not be read back '
+                f'afterwards, so their current state is unknown: {unreadable}'
+            ),
+        }
+
+    return {
+        'activity': activity,
+        'client': {
+            'id': client['id'],
+            'name': client['name'],
+            'uncontacted': client['uncontacted'],
+            'last_activity_at': client['last_activity_at'],
+        },
+    }
 
 
 if __name__ == '__main__':

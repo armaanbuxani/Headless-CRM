@@ -92,6 +92,26 @@ class MockCrmTestCase(unittest.IsolatedAsyncioTestCase):
         }
         self.serve(lambda request: httpx2.Response(200, json=body))
 
+    def serve_routes(self, routes, fallback=None):
+        """A CRM that answers differently depending on what is asked of it.
+
+        Needed from the moment a tool makes more than one call: logging an
+        activity posts it and then reads the client back, and a stub that
+        answers both the same way cannot tell those apart.
+
+        `routes` maps (method, path-fragment) to a Response or a callable.
+        """
+
+        def route(request):
+            for (method, fragment), response in routes.items():
+                if request.method == method and fragment in str(request.url):
+                    return response(request) if callable(response) else response
+            if fallback is not None:
+                return fallback
+            raise AssertionError(f'no route for {request.method} {request.url}')
+
+        self.serve(route)
+
     def serve_json(self, body, status=200):
         """A CRM returning one record rather than a page."""
         self.serve(lambda request: httpx2.Response(status, json=body))

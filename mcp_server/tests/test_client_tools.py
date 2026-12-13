@@ -237,7 +237,8 @@ class ToolSurfaceTests(MockCrmTestCase):
 
         self.assertEqual(
             sorted(tool.name for tool in listed.tools),
-            ['get_client', 'list_agents', 'list_clients', 'ping', 'search_clients'],
+            ['get_client', 'list_agents', 'list_clients', 'log_activity', 'ping',
+             'search_clients'],
         )
 
     async def test_only_the_genuinely_required_arguments_are_required(self):

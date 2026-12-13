@@ -67,8 +67,21 @@ def _detail_of(response):
         body = response.json()
     except ValueError:
         return 'no machine-readable detail was given'
+
     if isinstance(body, dict) and 'detail' in body:
         return str(body['detail'])
+
+    if isinstance(body, dict):
+        # A rejected write comes back keyed by field — {"type": ["..."]} —
+        # and a model acts on a sentence better than on a dict. Writing is
+        # the first place a 400 is an ordinary outcome rather than a sign
+        # that something is wrong with the code.
+        return '; '.join(
+            f'{field}: {" ".join(str(m) for m in messages)}'
+            if isinstance(messages, list) else f'{field}: {messages}'
+            for field, messages in body.items()
+        )[:300]
+
     return str(body)[:300]
 
 
@@ -88,8 +101,8 @@ def _explain(response):
         )
     if response.status_code == 403:
         return (
-            'The CRM refused this request because the API key is not allowed to '
-            f'make it: {_detail_of(response)}. A different scope is needed.'
+            'The CRM refused this request because the API key is not allowed '
+            f'to make it. {_detail_of(response)} A different scope is needed.'
         )
     if response.status_code == 404:
         return 'The CRM has no record at that address.'
@@ -101,12 +114,17 @@ def _explain(response):
     )
 
 
-async def get(path, params=None):
-    """GET a path under /v1 and hand back the decoded body.
+async def _request(method, path, params=None, json=None):
+    """One road in and out of the CRM, whichever verb is being used.
+
+    Reading and writing share every failure mode that matters — a rejected
+    key, a scope too narrow, a CRM that is not answering — so they share the
+    code that explains them. Two copies would agree today and drift by the
+    third tool.
 
     Nothing is retried here. The caller is a model that can decide to ask
-    again, and a silent retry turns one request into two — which stops being
-    academic as soon as a tool writes something.
+    again, and a silent retry turns one request into two — which stopped
+    being academic the moment a tool started writing.
     """
     if not _base_url():
         raise ToolError(
@@ -115,7 +133,9 @@ async def get(path, params=None):
         )
 
     try:
-        response = await get_client().get(path, params=params or {})
+        response = await get_client().request(
+            method, path, params=params or {}, json=json
+        )
     except httpx2.TimeoutException:
         raise ToolError(
             f'The CRM did not answer within {REQUEST_TIMEOUT_SECONDS:.0f} seconds. '
@@ -132,6 +152,16 @@ async def get(path, params=None):
         return response.json()
 
     raise ToolError(_explain(response))
+
+
+async def get(path, params=None):
+    """Read from the CRM."""
+    return await _request('GET', path, params=params)
+
+
+async def post(path, body):
+    """Write to the CRM."""
+    return await _request('POST', path, json=body)
 
 
 def page_params(limit, cursor=None, **filters):
