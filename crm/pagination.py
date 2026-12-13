@@ -15,3 +15,14 @@ class ActivityCursorPagination(StandardCursorPagination):
     typed — a call can be logged a day late, a meeting booked a week ahead."""
 
     ordering = '-occurred_at'
+
+
+class AgentCursorPagination(StandardCursorPagination):
+    """A directory reads alphabetically.
+
+    `-created_at` is both meaningless for a staff list and absent from Django's
+    user model, and a name is not unique enough to anchor a cursor on. The
+    username is unique, stable and already ordered the way the ids run.
+    """
+
+    ordering = 'username'

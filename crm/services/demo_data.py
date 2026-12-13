@@ -190,6 +190,30 @@ class AgentPools:
     current_weight: tuple
 
 
+# Every given name against every surname, shuffled once. The order has to be
+# stable across runs and across processes, so it comes from a generator of this
+# module's own rather than from the seeded one the client loop uses: drawing
+# from that would shift every subsequent draw and quietly produce a different
+# million rows than the ones Phase 3 was benchmarked against.
+AGENT_NAME_SEED = 20261213
+
+AGENT_NAMES = [(first, last) for last in LAST_NAMES for first in FIRST_NAMES]
+random.Random(AGENT_NAME_SEED).shuffle(AGENT_NAMES)
+
+
+def agent_name(number):
+    """The name agent N carries.
+
+    Walking a pre-shuffled list rather than indexing the two pools directly:
+    `FIRST_NAMES[n % 60]` with `LAST_NAMES[n // 60]` is unique, but it gives
+    the first sixty agents the same surname, which reads as generated the
+    moment anyone scrolls the list.
+
+    3,600 pairs against a few hundred agents, so names stay distinct.
+    """
+    return AGENT_NAMES[(number - 1) % len(AGENT_NAMES)]
+
+
 def ensure_agents(count):
     """Create the agent pool if it is not already there, and weight it.
 
@@ -197,6 +221,10 @@ def ensure_agents(count):
     weights are what make the books lopsided — a top producer catches twenty
     times what a junior does, which is both true to life and the reason the
     per-agent queries have anything interesting in them.
+
+    Names are applied to agents that already exist as well as to new ones.
+    They used to read "Agent 0042", and a database seeded before that changed
+    would otherwise have to be dropped to see a real one.
     """
     group, _ = Group.objects.get_or_create(name=AGENTS_GROUP_NAME)
 
@@ -208,9 +236,9 @@ def ensure_agents(count):
     for tier, size in zip(AGENT_TIERS, sizes):
         for _ in range(size):
             number += 1
-            planned.append((f'agent{number:04d}', tier))
+            planned.append((f'agent{number:04d}', tier, *agent_name(number)))
 
-    usernames = [username for username, _ in planned]
+    usernames = [username for username, _, _, _ in planned]
     known = set(
         User.objects.filter(username__in=usernames).values_list('username', flat=True)
     )
@@ -218,11 +246,12 @@ def ensure_agents(count):
         User(
             username=username,
             email=f'{username}@example.com',
-            first_name=f'Agent {username[-4:]}',
+            first_name=first,
+            last_name=last,
             password='!',
             is_active=tier.active,
         )
-        for username, tier in planned
+        for username, tier, first, last in planned
         if username not in known
     ]
     if missing:
@@ -234,8 +263,18 @@ def ensure_agents(count):
     }
     group.user_set.add(*by_username.values())
 
+    renamed = []
+    for username, _, first, last in planned:
+        user = by_username[username]
+        if (user.first_name, user.last_name) != (first, last):
+            user.first_name = first
+            user.last_name = last
+            renamed.append(user)
+    if renamed:
+        User.objects.bulk_update(renamed, ['first_name', 'last_name'], batch_size=500)
+
     every_id, every_weight, current_id, current_weight = [], [], [], []
-    for username, tier in planned:
+    for username, tier, _, _ in planned:
         user = by_username[username]
         every_id.append(user.pk)
         every_weight.append(tier.weight)

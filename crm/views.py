@@ -1,14 +1,15 @@
+from django.contrib.auth.models import User
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import extend_schema
-from rest_framework import status, viewsets
+from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from crm.constants import LeadEventStatus
-from crm.filters import ActivityFilter, ClientFilter
+from crm.constants import AGENTS_GROUP_NAME, LeadEventStatus
+from crm.filters import ActivityFilter, AgentFilter, ClientFilter
 from crm.models import (
     Activity,
     Client,
@@ -17,10 +18,11 @@ from crm.models import (
     LeadEvent,
     SourceAdapter,
 )
-from crm.pagination import ActivityCursorPagination
+from crm.pagination import ActivityCursorPagination, AgentCursorPagination
 from crm.permissions import CanDeliverLeads
 from crm.serializers import (
     ActivitySerializer,
+    AgentSerializer,
     ClientDetailSerializer,
     ClientSerializer,
     CustomFieldDefSerializer,
@@ -29,6 +31,7 @@ from crm.serializers import (
     SourceAdapterSerializer,
 )
 from crm.services.ingest import ReplayRefused, ingest, replay_lead_event
+from crm.services.stats import collect_stats
 from crm.services.suggest import (
     NotASample,
     RateLimited,
@@ -49,7 +52,10 @@ class ClientViewSet(viewsets.ModelViewSet):
         return ClientSerializer
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        # Every response carries owner_name, so the owner is joined rather
+        # than fetched per row — otherwise a page of twenty clients costs
+        # twenty extra queries and the cost grows with the page size.
+        queryset = super().get_queryset().select_related('owner')
         if self.action == 'retrieve':
             # The detail response nests the timeline. Prefetching keeps it at
             # two queries instead of one per activity.
@@ -165,6 +171,56 @@ class CustomFieldValueViewSet(viewsets.ModelViewSet):
     queryset = CustomFieldValue.objects.all()
     serializer_class = CustomFieldValueSerializer
     filterset_fields = ('client', 'field')
+
+
+class AgentViewSet(viewsets.ReadOnlyModelViewSet):
+    """The agent directory — who the owner ids belong to.
+
+    Read-only on purpose. Agents are created by the seed and by admin, and a
+    writable user endpoint would be reachable with an ordinary WRITE key,
+    turning a CRM credential into an account-creation tool.
+
+    Scoped to the Agents group for the same reason the group exists at all:
+    the admin account is never handed a lead, and should not be listed as
+    somebody who could be.
+    """
+
+    queryset = User.objects.filter(groups__name=AGENTS_GROUP_NAME)
+    serializer_class = AgentSerializer
+    filterset_class = AgentFilter
+    pagination_class = AgentCursorPagination
+
+
+class StatsView(APIView):
+    """Counts rather than rows.
+
+    Not a viewset: nothing here is retrievable by id, and there is no resource
+    behind it. The counting itself lives in the service — this only reads the
+    window off the query string and hands it over.
+    """
+
+    @extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name='since',
+                type=OpenApiTypes.DATETIME,
+                description=(
+                    'Start of the window for arrival counts. Defaults to seven '
+                    'days ago. The resolved value is echoed in the response; '
+                    'uncontacted figures are current and ignore it.'
+                ),
+            ),
+        ],
+        responses=OpenApiTypes.OBJECT,
+    )
+    def get(self, request):
+        raw = request.query_params.get('since')
+        since = (
+            serializers.DateTimeField().to_internal_value(raw)
+            if raw is not None else None
+        )
+
+        return Response(collect_stats(since))
 
 
 @extend_schema(

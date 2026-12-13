@@ -181,3 +181,69 @@ class ScopeMatrixTests(ApiTestCase):
         )
 
         self.assertEqual(response.status_code, 401)
+
+
+class AgentsAndStatsScopeTests(ApiTestCase):
+    """The two endpoints added in 5.2 inherit the scope rules unchanged.
+
+    No new permission class: `HasRequiredScope` is method-based and applied
+    globally, so a READ key reads both and an INGEST key reads neither. Worth
+    a test precisely because nothing was written to make it so.
+    """
+
+    def setUp(self):
+        self.make_agent('agent0001', 'Priya', 'Nair')
+        self.urls = (self.AGENTS_URL, self.STATS_URL)
+
+    def test_no_key_is_refused_on_both(self):
+        self.as_anon()
+
+        for url in self.urls:
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 401)
+
+    def test_a_read_key_may_read_both(self):
+        self.as_read()
+
+        for url in self.urls:
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_a_write_key_may_read_both(self):
+        self.as_write()
+
+        for url in self.urls:
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 200)
+
+    def test_an_ingest_key_may_read_neither(self):
+        """The narrow key lives in a third party's system. It delivers leads
+        and learns nothing about the agency."""
+        self.as_ingest()
+
+        for url in self.urls:
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertEqual(response.status_code, 403)
+                self.assertEqual(
+                    response.json()['detail'],
+                    'This API key cannot read.',
+                )
+
+    def test_a_revoked_key_is_refused_on_both(self):
+        api_key, raw_key = ApiKey.issue(name='Revoked', scope=ApiKeyScope.READ)
+        api_key.revoked_at = timezone.now()
+        api_key.save()
+        self.client.credentials(HTTP_AUTHORIZATION=f'Bearer {raw_key}')
+
+        for url in self.urls:
+            with self.subTest(url=url):
+                self.assertEqual(self.client.get(url).status_code, 401)
+
+    def test_stats_takes_nothing_but_a_get(self):
+        self.as_write()
+
+        for method in ('post', 'put', 'patch', 'delete'):
+            with self.subTest(method=method):
+                response = getattr(self.client, method)(self.STATS_URL, {}, format='json')
+                self.assertEqual(response.status_code, 405)

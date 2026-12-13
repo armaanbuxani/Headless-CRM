@@ -1,3 +1,4 @@
+from django.contrib.auth.models import User
 from rest_framework import serializers
 from rest_framework.validators import UniqueValidator
 
@@ -37,8 +38,36 @@ class ActivitySerializer(serializers.ModelSerializer):
         read_only_fields = READ_ONLY
 
 
+def _display_name(user):
+    """What to call an agent. Falls back to the username rather than to ''."""
+    return user.get_full_name() or user.username
+
+
+class AgentSerializer(serializers.ModelSerializer):
+    """An agent, by id and name.
+
+    Email is deliberately absent. Resolving a name to an id is all the MCP
+    server needs, nothing else in the API returns an agent's address, and a
+    field added later is backwards-compatible in a way that one removed is not.
+    """
+
+    name = serializers.SerializerMethodField()
+
+    class Meta:
+        model = User
+        fields = ('id', 'name')
+
+    def get_name(self, user) -> str:
+        return _display_name(user)
+
+
 class ClientSerializer(serializers.ModelSerializer):
     """Flat representation, used for lists and writes."""
+
+    # Denormalised for readers only: `owner` still means the id, so writes and
+    # filters are unchanged. Null for an unassigned client — the same call as
+    # the widget drawing no chip for a lead that arrived with no source.
+    owner_name = serializers.SerializerMethodField()
 
     class Meta:
         model = Client
@@ -53,10 +82,15 @@ class ClientSerializer(serializers.ModelSerializer):
             'follow_up_at',
             'last_activity_at',
             'owner',
+            'owner_name',
             'created_at',
             'updated_at',
         )
         read_only_fields = READ_ONLY
+
+    def get_owner_name(self, client) -> str | None:
+        owner = client.owner
+        return _display_name(owner) if owner is not None else None
 
 
 class ClientDetailSerializer(ClientSerializer):

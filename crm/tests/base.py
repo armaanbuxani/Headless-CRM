@@ -1,6 +1,7 @@
+from django.contrib.auth.models import Group, User
 from rest_framework.test import APITestCase
 
-from crm.constants import ApiKeyScope
+from crm.constants import AGENTS_GROUP_NAME, ApiKeyScope
 from crm.models import ApiKey, Client
 
 
@@ -18,6 +19,8 @@ class ApiTestCase(APITestCase):
     INGEST_URL = '/v1/ingest'
     LEAD_EVENTS_URL = '/v1/lead-events'
     SUGGEST_URL = '/v1/adapters/suggest'
+    AGENTS_URL = '/v1/agents'
+    STATS_URL = '/v1/stats'
 
     @classmethod
     def setUpTestData(cls):
@@ -50,3 +53,20 @@ class ApiTestCase(APITestCase):
         """A crm.models.Client row — named to stay distinct from self.client,
         which is the HTTP test client."""
         return Client.objects.create(name=name, **kwargs)
+
+    def make_agent(self, username, first_name='', last_name='', in_group=True):
+        """A user who can own clients.
+
+        In the Agents group unless a test is specifically about somebody who
+        is not — which is the case the stats breakdown has to account for.
+        """
+        user = User.objects.create(
+            username=username,
+            first_name=first_name,
+            last_name=last_name,
+            email=f'{username}@example.com',
+        )
+        if in_group:
+            group, _ = Group.objects.get_or_create(name=AGENTS_GROUP_NAME)
+            group.user_set.add(user)
+        return user

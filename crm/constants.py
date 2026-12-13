@@ -15,6 +15,10 @@ AGENTS_GROUP_NAME = 'Agents'
 # Where a number arriving without a country code is assumed to be from.
 DEFAULT_PHONE_REGION = 'AE'
 
+# How far back /v1/stats looks when the caller does not name a window. The
+# resolved window is echoed in every response, so a default is never silent.
+STATS_DEFAULT_WINDOW_DAYS = 7
+
 # A sample payload is one lead, not a database export. The limit exists so a
 # careless paste cannot turn into a bill.
 MAX_SAMPLE_PAYLOAD_BYTES = 64 * 1024
