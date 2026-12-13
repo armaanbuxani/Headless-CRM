@@ -29,7 +29,7 @@ def resolve_window(since):
     return timezone.now() - timedelta(days=STATS_DEFAULT_WINDOW_DAYS)
 
 
-def collect_stats(since=None):
+def collect_stats(since=None, until=None):
     """Arrivals in the window, the backlog as it stands, and both split up.
 
     Every agent appears in `by_agent`, including the ones holding nothing, and
@@ -40,10 +40,24 @@ def collect_stats(since=None):
     since = resolve_window(since)
 
     arrived = Q(created_at__gte=since)
+    if until is not None:
+        # Without an upper bound, every rate includes leads that arrived in
+        # the last few minutes and have not had a chance to be answered, so
+        # every agent looks worse than they are by roughly the same amount.
+        arrived &= Q(created_at__lte=until)
+
     uncontacted = Q(uncontacted=True)
+
+    # The overlap of the other two, and the only one of the three that says
+    # whether the agency is keeping up. A standing backlog accumulated over
+    # two years; this is how much of *this week's* work is still undone, and
+    # it cannot be derived from the other two — the backlog is full of old
+    # leads and the arrivals are full of ones answered immediately.
+    arrived_and_waiting = arrived & uncontacted
 
     totals = Client.objects.aggregate(
         arrived_in_window=Count('id', filter=arrived),
+        uncontacted_in_window=Count('id', filter=arrived_and_waiting),
         uncontacted_now=Count('id', filter=uncontacted),
     )
 
@@ -51,6 +65,7 @@ def collect_stats(since=None):
         row['owner']: row
         for row in Client.objects.values('owner').annotate(
             arrived_in_window=Count('id', filter=arrived),
+            uncontacted_in_window=Count('id', filter=arrived_and_waiting),
             uncontacted_now=Count('id', filter=uncontacted),
         ).order_by()
     }
@@ -71,6 +86,8 @@ def collect_stats(since=None):
             'id': agent.pk,
             'name': agent.get_full_name() or agent.username,
             'arrived_in_window': counted.get(agent.pk, {}).get('arrived_in_window', 0),
+            'uncontacted_in_window':
+                counted.get(agent.pk, {}).get('uncontacted_in_window', 0),
             'uncontacted_now': counted.get(agent.pk, {}).get('uncontacted_now', 0),
         }
         for agent in listed
@@ -79,21 +96,36 @@ def collect_stats(since=None):
     orphans = counted.get(None, {})
     unassigned = {
         'arrived_in_window': orphans.get('arrived_in_window', 0),
+        'uncontacted_in_window': orphans.get('uncontacted_in_window', 0),
         'uncontacted_now': orphans.get('uncontacted_now', 0),
     }
 
+    # This queryset is already narrowed to the window, so the second count
+    # needs the uncontacted condition alone. Reusing the combined filter here
+    # would report each source's entire standing backlog instead of this
+    # week's — a number that looks plausible and is answering a question
+    # nobody asked.
     by_source = [
-        {'source': row['source'], 'arrived_in_window': row['arrived_in_window']}
+        {
+            'source': row['source'],
+            'arrived_in_window': row['arrived_in_window'],
+            'uncontacted_in_window': row['uncontacted_in_window'],
+        }
         for row in Client.objects.filter(arrived)
         .values('source')
-        .annotate(arrived_in_window=Count('id'))
+        .annotate(
+            arrived_in_window=Count('id'),
+            uncontacted_in_window=Count('id', filter=uncontacted),
+        )
         .order_by('-arrived_in_window')
     ]
 
     return {
         'since': since,
+        'until': until,
         'generated_at': timezone.now(),
         'arrived_in_window': totals['arrived_in_window'],
+        'uncontacted_in_window': totals['uncontacted_in_window'],
         'uncontacted_now': totals['uncontacted_now'],
         'by_agent': by_agent,
         'unassigned': unassigned,

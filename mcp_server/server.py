@@ -214,7 +214,9 @@ async def list_agents(
 @mcp.tool()
 async def get_stats(
     since: str | None = None,
+    until: str | None = None,
     agents: int = DEFAULT_AGENT_BREAKDOWN,
+    rank_by: Literal['backlog', 'window'] = 'backlog',
 ) -> dict[str, object]:
     """How the agency is doing: counts, not lists of clients.
 
@@ -223,32 +225,53 @@ async def get_stats(
     use `list_clients`: counting the rows it returns is both slower and wrong,
     because it pages and never reports a total.
 
-    Two kinds of number come back and they answer different questions.
+    Three kinds of number come back and they answer different questions.
     Anything named `arrived_in_window` counts leads created inside the window.
-    Anything named `uncontacted_now` is the backlog as it stands at this
-    moment and ignores the window entirely — an eighteen-month-old lead
-    nobody has called still counts.
+    Anything named `uncontacted_in_window` counts the ones that arrived inside
+    it and have still not been contacted — how much of the window's own work
+    is outstanding. Anything named `uncontacted_now` is the whole backlog as
+    it stands at this moment and ignores the window entirely, so an
+    eighteen-month-old lead nobody has called still counts.
+
+    The difference matters: a backlog built up over two years is a different
+    problem from failing to answer this week's leads, and the two numbers can
+    differ by an order of magnitude. `uncontacted_in_window` is not derivable
+    from the other two — do not try to subtract them.
 
     Args:
         since: ISO-8601 timestamp. Arrival counts start here. Left out, the
             CRM uses its own default and tells you in `since` what it chose.
-        agents: How many agents to include in the breakdown, busiest first.
-            The CRM holds a few hundred; sending them all is large and rarely
-            what was wanted. Raise it if the agent you care about is not in
-            the list, or set it high to get everyone.
+        until: ISO-8601 timestamp. Arrival counts stop here. Open-ended by
+            default, which means leads that arrived minutes ago are counted
+            as unanswered — fair for a total, unfair for a rate. Set it back
+            an hour or a day when comparing how well people are responding.
+        agents: How many agents to include in the breakdown. The CRM holds a
+            few hundred; sending them all is large and rarely what was
+            wanted. Raise it if the agent you care about is not listed, or
+            set it high to get everyone.
+        rank_by: Which figure orders the agent list. "backlog" is the
+            standing pile and answers "who is furthest behind overall".
+            "window" is this window's unanswered leads and answers "who is
+            dropping the work coming in now". They give different people:
+            an agent handed far more leads than anyone else can top the
+            backlog while answering a normal share of them.
 
-    `by_agent` is the busiest `agents` of them, and `agents_total` says how
-    many exist — so a short list is not mistaken for the whole agency. Every
+    `by_agent` is the first `agents` of them in `rank_by` order, and
+    `agents_total` says how many exist — so a short list is not mistaken for the whole agency. Every
     other figure is complete and counted by the database, including
     `unassigned`, which holds any leads belonging to nobody.
     """
-    stats = await api.get('/stats', {'since': since} if since else None)
+    window = {name: value for name, value in
+              (('since', since), ('until', until)) if value}
+
+    stats = await api.get('/stats', window or None)
 
     # Sorted on the name as well, so agents holding the same number come back
     # in the same order every time rather than however the rows arrived.
+    figure = 'uncontacted_now' if rank_by == 'backlog' else 'uncontacted_in_window'
     ranked = sorted(
         stats['by_agent'],
-        key=lambda agent: (-agent['uncontacted_now'], agent['name']),
+        key=lambda agent: (-agent[figure], agent['name']),
     )
 
     return {

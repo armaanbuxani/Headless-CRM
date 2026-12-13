@@ -12,11 +12,12 @@ def mcp_server():
     return mcp
 
 
-def an_agent(name, uncontacted, arrived=0, pk=1):
+def an_agent(name, uncontacted, arrived=0, waiting=0, pk=1):
     return {
         'id': pk,
         'name': name,
         'arrived_in_window': arrived,
+        'uncontacted_in_window': waiting,
         'uncontacted_now': uncontacted,
     }
 
@@ -24,12 +25,18 @@ def an_agent(name, uncontacted, arrived=0, pk=1):
 def stats(by_agent):
     return {
         'since': '2026-12-06T00:00:00Z',
+        'until': None,
         'generated_at': '2026-12-13T00:00:00Z',
         'arrived_in_window': 8768,
+        'uncontacted_in_window': 2810,
         'uncontacted_now': 19934,
         'by_agent': by_agent,
-        'unassigned': {'arrived_in_window': 0, 'uncontacted_now': 0},
-        'by_source': [{'source': 'bayut', 'arrived_in_window': 3020}],
+        'unassigned': {
+            'arrived_in_window': 0, 'uncontacted_in_window': 0, 'uncontacted_now': 0,
+        },
+        'by_source': [{
+            'source': 'bayut', 'arrived_in_window': 3020, 'uncontacted_in_window': 976,
+        }],
     }
 
 
@@ -60,6 +67,46 @@ class GetStatsTests(MockCrmTestCase):
         await self.call()
 
         self.assertNotIn('since', self.last_query)
+
+    async def test_an_upper_bound_reaches_the_crm(self):
+        """Without one, every response rate counts leads that arrived minutes
+        ago and have not had a chance to be answered."""
+        self.serve_json(stats(MANY))
+
+        await self.call(since='2026-12-01T00:00:00Z', until='2026-12-12T00:00:00Z')
+
+        self.assertEqual(self.last_query['since'], '2026-12-01T00:00:00Z')
+        self.assertEqual(self.last_query['until'], '2026-12-12T00:00:00Z')
+
+    async def test_no_upper_bound_is_not_sent(self):
+        self.serve_json(stats(MANY))
+
+        await self.call(since='2026-12-01T00:00:00Z')
+
+        self.assertNotIn('until', self.last_query)
+
+    async def test_the_backlog_ranking_is_the_default(self):
+        self.serve_json(stats([
+            an_agent('Busy Pile', uncontacted=100, waiting=1, pk=1),
+            an_agent('Busy Week', uncontacted=10, waiting=50, pk=2),
+        ]))
+
+        body = await self.call()
+
+        self.assertEqual(body['by_agent'][0]['name'], 'Busy Pile')
+
+    async def test_ranking_by_window_finds_different_people(self):
+        """An agent handed far more leads than anyone else tops the backlog
+        while answering a normal share. The two questions are not the same
+        question."""
+        self.serve_json(stats([
+            an_agent('Busy Pile', uncontacted=100, waiting=1, pk=1),
+            an_agent('Busy Week', uncontacted=10, waiting=50, pk=2),
+        ]))
+
+        body = await self.call(rank_by='window')
+
+        self.assertEqual(body['by_agent'][0]['name'], 'Busy Week')
 
     async def test_the_resolved_window_comes_back(self):
         self.serve_json(stats(MANY))
@@ -120,15 +167,26 @@ class GetStatsTests(MockCrmTestCase):
         self.assertEqual(body['agents_total'], len(MANY))
         self.assertEqual(body['uncontacted_now'], 19934)
 
+    async def test_the_windowed_backlog_survives_forwarding(self):
+        """The figure that sent an agent to Postgres rather than go without
+        it. Nothing in the tool should drop it on the way through."""
+        self.serve_json(stats(MANY))
+
+        body = await self.call()
+
+        self.assertEqual(body['uncontacted_in_window'], 2810)
+        self.assertIn('uncontacted_in_window', body['by_agent'][0])
+
     async def test_the_headline_figures_are_never_touched(self):
         self.serve_json(stats(MANY))
 
         body = await self.call()
 
         self.assertEqual(body['arrived_in_window'], 8768)
+        self.assertEqual(body['uncontacted_in_window'], 2810)
         self.assertEqual(body['uncontacted_now'], 19934)
-        self.assertEqual(body['unassigned'], {'arrived_in_window': 0, 'uncontacted_now': 0})
-        self.assertEqual(body['by_source'], [{'source': 'bayut', 'arrived_in_window': 3020}])
+        self.assertEqual(body['unassigned']['uncontacted_in_window'], 0)
+        self.assertEqual(body['by_source'][0]['uncontacted_in_window'], 976)
 
     async def test_agents_holding_the_same_number_keep_a_stable_order(self):
         """Otherwise the same question answered twice lists them differently,
@@ -178,18 +236,34 @@ class ToolDescriptionTests(MockCrmTestCase):
         self.assertIn('list_clients', description)
         self.assertIn('how many', description)
 
-    async def test_it_separates_the_windowed_figures_from_the_current_ones(self):
+    async def test_it_separates_all_three_kinds_of_number(self):
+        """A model that confuses the windowed backlog with the standing one
+        reports 2,810 as 19,934 and sounds certain."""
         description = await self.description()
 
-        self.assertIn('arrived_in_window', description)
-        self.assertIn('uncontacted_now', description)
+        for figure in ('arrived_in_window', 'uncontacted_in_window', 'uncontacted_now'):
+            with self.subTest(figure=figure):
+                self.assertIn(figure, description)
+
         self.assertIn('ignores the window', description)
+        self.assertIn('not derivable', description)
 
     async def test_it_says_the_agent_list_is_partial_and_how_to_widen_it(self):
         description = await self.description()
 
-        self.assertIn('busiest', description)
         self.assertIn('raise it', description)
+        self.assertIn('set it high to get everyone', description)
+
+    async def test_it_explains_what_the_two_rankings_answer(self):
+        description = await self.description()
+
+        self.assertIn('furthest behind overall', description)
+        self.assertIn('dropping the work coming in now', description)
+
+    async def test_it_explains_why_an_upper_bound_exists(self):
+        description = await self.description()
+
+        self.assertIn('fair for a total, unfair for a rate', description)
 
     async def test_nothing_is_required(self):
         async with Client(mcp_server()) as client:

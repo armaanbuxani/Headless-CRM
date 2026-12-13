@@ -282,20 +282,33 @@ class StatsView(APIView):
                 description=(
                     'Start of the window for arrival counts. Defaults to seven '
                     'days ago. The resolved value is echoed in the response; '
-                    'uncontacted figures are current and ignore it.'
+                    'uncontacted_now is current and ignores it.'
+                ),
+            ),
+            OpenApiParameter(
+                name='until',
+                type=OpenApiTypes.DATETIME,
+                description=(
+                    'End of the window for arrival counts. Open-ended by '
+                    'default. Use it to exclude leads that arrived too '
+                    'recently to have been answered yet.'
                 ),
             ),
         ],
         responses=OpenApiTypes.OBJECT,
     )
     def get(self, request):
-        raw = request.query_params.get('since')
-        since = (
-            serializers.DateTimeField().to_internal_value(raw)
-            if raw is not None else None
-        )
+        return Response(collect_stats(
+            self.moment('since'), self.moment('until')
+        ))
 
-        return Response(collect_stats(since))
+    def moment(self, name):
+        """One timestamp off the query string, or None if it was not given."""
+        raw = self.request.query_params.get(name)
+        if raw is None or raw.strip() == '':
+            return None
+
+        return serializers.DateTimeField().to_internal_value(raw)
 
 
 @extend_schema(

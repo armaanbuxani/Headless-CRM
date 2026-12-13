@@ -1,6 +1,7 @@
 """/v1/stats — counts rather than rows, and the arithmetic that has to hold."""
 
 from datetime import timedelta
+from urllib.parse import quote
 
 from django.utils import timezone
 
@@ -173,11 +174,8 @@ class StatsBreakdownTests(ApiTestCase):
         body = self.stats()
 
         self.assertEqual(
-            body['by_source'],
-            [
-                {'source': 'bayut', 'arrived_in_window': 3},
-                {'source': 'website', 'arrived_in_window': 1},
-            ],
+            [(r['source'], r['arrived_in_window']) for r in body['by_source']],
+            [('bayut', 3), ('website', 1)],
         )
         self.assertEqual(sum(r['arrived_in_window'] for r in body['by_source']),
                          body['arrived_in_window'])
@@ -193,3 +191,232 @@ class StatsBreakdownTests(ApiTestCase):
         self.assertEqual(sum(r['arrived_in_window'] for r in body['by_source']),
                          body['arrived_in_window'])
         self.assertIn('', [row['source'] for row in body['by_source']])
+
+
+class WindowedBacklogTests(ApiTestCase):
+    """The overlap of the other two, and the only one that says whether the
+    agency is keeping up.
+
+    It cannot be derived from them: the standing backlog is full of old leads
+    and the arrivals are full of ones answered immediately. An agent asked for
+    this, could not get it from the API, and counted it in Postgres instead.
+    """
+
+    def setUp(self):
+        self.priya = self.make_agent('agent0001', 'Farah', 'Wehbe')
+        self.as_read()
+
+    def aged(self, crm_client, days):
+        Client.objects.filter(pk=crm_client.pk).update(
+            created_at=timezone.now() - timedelta(days=days)
+        )
+
+    def stats(self, query=''):
+        response = self.client.get(f'{self.STATS_URL}{query}')
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    def test_only_the_overlap_is_counted(self):
+        self.make_crm_client('New and waiting', owner=self.priya, uncontacted=True)
+
+        self.make_crm_client('New and answered', owner=self.priya, uncontacted=False)
+
+        old = self.make_crm_client('Old and waiting', owner=self.priya, uncontacted=True)
+        self.aged(old, 90)
+
+        body = self.stats()
+
+        self.assertEqual(body['arrived_in_window'], 2)
+        self.assertEqual(body['uncontacted_in_window'], 1)
+        self.assertEqual(body['uncontacted_now'], 2)
+
+    def test_it_cannot_be_reached_by_subtracting(self):
+        """The arithmetic a caller would otherwise invent gives the wrong
+        answer, which is the reason the figure has to be sent."""
+        for _ in range(3):
+            self.make_crm_client(
+                'New and answered', owner=self.priya, uncontacted=False
+            )
+        old = self.make_crm_client('Old and waiting', owner=self.priya, uncontacted=True)
+        self.aged(old, 200)
+
+        body = self.stats()
+
+        self.assertEqual(body['uncontacted_in_window'], 0)
+        self.assertNotEqual(
+            body['uncontacted_in_window'],
+            body['uncontacted_now'] - body['arrived_in_window'],
+        )
+
+    def test_the_agents_add_up_to_the_total(self):
+        other = self.make_agent('agent0002', 'Imran', 'Bitar')
+        self.make_crm_client('A', owner=self.priya, uncontacted=True)
+        self.make_crm_client('B', owner=other, uncontacted=True)
+        self.make_crm_client('C', uncontacted=True)
+
+        body = self.stats()
+
+        counted = sum(row['uncontacted_in_window'] for row in body['by_agent'])
+        counted += body['unassigned']['uncontacted_in_window']
+
+        self.assertEqual(counted, body['uncontacted_in_window'])
+
+    def test_unassigned_carries_it_too(self):
+        self.make_crm_client('Nobody holds this', uncontacted=True)
+
+        body = self.stats()
+
+        self.assertEqual(body['unassigned']['uncontacted_in_window'], 1)
+
+    def test_every_source_carries_it(self):
+        for _ in range(3):
+            self.make_crm_client('Waiting', source='bayut', uncontacted=True)
+        self.make_crm_client('Answered', source='bayut', uncontacted=False)
+
+        row = next(r for r in self.stats()['by_source'] if r['source'] == 'bayut')
+
+        self.assertEqual(row['arrived_in_window'], 4)
+        self.assertEqual(row['uncontacted_in_window'], 3)
+
+    def test_a_source_s_figure_is_bounded_by_its_own_arrivals(self):
+        """Written like the other two, this would report each source's whole
+        standing backlog — plausible-looking, and answering a question nobody
+        asked."""
+        old = self.make_crm_client('Old and waiting', source='bayut', uncontacted=True)
+        self.aged(old, 120)
+        self.make_crm_client('New and answered', source='bayut', uncontacted=False)
+
+        row = next(r for r in self.stats()['by_source'] if r['source'] == 'bayut')
+
+        self.assertEqual(row['arrived_in_window'], 1)
+        self.assertEqual(row['uncontacted_in_window'], 0)
+
+    def test_the_sources_add_up_to_the_total(self):
+        self.make_crm_client('A', source='bayut', uncontacted=True)
+        self.make_crm_client('B', source='website', uncontacted=True)
+        self.make_crm_client('C', source='', uncontacted=True)
+
+        body = self.stats()
+        counted = sum(row['uncontacted_in_window'] for row in body['by_source'])
+
+        self.assertEqual(counted, body['uncontacted_in_window'])
+
+    def test_the_window_moves_it(self):
+        old = self.make_crm_client('Old and waiting', owner=self.priya, uncontacted=True)
+        self.aged(old, 30)
+
+        self.assertEqual(self.stats()['uncontacted_in_window'], 0)
+        self.assertEqual(
+            self.stats('?since=2020-01-01T00:00:00Z')['uncontacted_in_window'], 1
+        )
+
+    def test_the_standing_backlog_ignores_the_window(self):
+        old = self.make_crm_client('Old and waiting', owner=self.priya, uncontacted=True)
+        self.aged(old, 30)
+
+        for query in ('', '?since=2020-01-01T00:00:00Z'):
+            with self.subTest(query=query):
+                self.assertEqual(self.stats(query)['uncontacted_now'], 1)
+
+
+class WindowUpperBoundTests(ApiTestCase):
+    """`until` — because a lead that arrived minutes ago is not yet ignored.
+
+    Without it every response rate counts leads nobody has had a chance to
+    answer, so everyone looks worse by roughly the same amount. Fair for a
+    total, unfair for a comparison.
+    """
+
+    def setUp(self):
+        self.agent = self.make_agent('agent0001', 'Farah', 'Wehbe')
+        self.as_read()
+
+    def aged(self, crm_client, **offset):
+        Client.objects.filter(pk=crm_client.pk).update(
+            created_at=timezone.now() - timedelta(**offset)
+        )
+
+    def stats(self, query=''):
+        response = self.client.get(f'{self.STATS_URL}{query}')
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()
+
+    def moment(self, **offset):
+        """A timestamp safe to put in a query string.
+
+        `isoformat()` ends in +00:00, and a bare plus in a query string is a
+        space — so the unencoded version fails to parse and the endpoint
+        answers 400 for a reason that has nothing to do with what is
+        being tested.
+        """
+        return quote((timezone.now() - timedelta(**offset)).isoformat())
+
+    def test_arrivals_after_it_are_excluded(self):
+        older = self.make_crm_client('Three days ago', owner=self.agent)
+        self.aged(older, days=3)
+        self.make_crm_client('Just now', owner=self.agent)
+
+        bounded = self.stats(
+            f'?since=2020-01-01T00:00:00Z&until={self.moment(days=1)}'
+        )
+
+        self.assertEqual(bounded['arrived_in_window'], 1)
+
+    def test_the_backlog_figure_ignores_it(self):
+        """`uncontacted_now` is the standing pile and answers a question the
+        window has nothing to do with."""
+        recent = self.make_crm_client('Just now', owner=self.agent, uncontacted=True)
+        self.assertTrue(recent.uncontacted)
+
+        bounded = self.stats(f'?until={self.moment(days=1)}')
+
+        self.assertEqual(bounded['arrived_in_window'], 0)
+        self.assertEqual(bounded['uncontacted_now'], 1)
+
+    def test_it_narrows_the_windowed_backlog_too(self):
+        older = self.make_crm_client('Three days ago', owner=self.agent, uncontacted=True)
+        self.aged(older, days=3)
+        self.make_crm_client('Just now', owner=self.agent, uncontacted=True)
+
+        wide = self.stats('?since=2020-01-01T00:00:00Z')
+        bounded = self.stats(
+            f'?since=2020-01-01T00:00:00Z&until={self.moment(days=1)}'
+        )
+
+        self.assertEqual(wide['uncontacted_in_window'], 2)
+        self.assertEqual(bounded['uncontacted_in_window'], 1)
+
+    def test_it_is_echoed_back(self):
+        bounded = self.stats('?until=2026-12-12T00:00:00Z')
+
+        self.assertEqual(bounded['until'], '2026-12-12T00:00:00Z')
+
+    def test_leaving_it_out_leaves_the_window_open(self):
+        self.assertIsNone(self.stats()['until'])
+
+    def test_an_empty_value_means_unspecified(self):
+        self.assertIsNone(self.stats('?until=')['until'])
+
+    def test_a_malformed_value_is_refused(self):
+        response = self.client.get(f'{self.STATS_URL}?until=tomorrow')
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_the_breakdowns_respect_it(self):
+        older = self.make_crm_client(
+            'Three days ago', owner=self.agent, source='bayut', uncontacted=True
+        )
+        self.aged(older, days=3)
+        self.make_crm_client(
+            'Just now', owner=self.agent, source='bayut', uncontacted=True
+        )
+
+        bounded = self.stats(
+            f'?since=2020-01-01T00:00:00Z&until={self.moment(days=1)}'
+        )
+
+        agent = next(r for r in bounded['by_agent'] if r['name'] == 'Farah Wehbe')
+        source = next(r for r in bounded['by_source'] if r['source'] == 'bayut')
+
+        self.assertEqual(agent['uncontacted_in_window'], 1)
+        self.assertEqual(source['uncontacted_in_window'], 1)
