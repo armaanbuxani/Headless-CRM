@@ -3,7 +3,11 @@ from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 from rest_framework.validators import UniqueValidator
 
-from crm.constants import DEFAULT_EMBEDDED_ACTIVITIES
+from crm.constants import (
+    DEFAULT_EMBEDDED_ACTIVITIES,
+    SYSTEM_ACTIVITY_TYPES,
+    ActivityType,
+)
 from crm.models import (
     Activity,
     Client,
@@ -22,6 +26,38 @@ class ActivitySerializer(serializers.ModelSerializer):
     # Not a column — derived from the type. Exposed so a caller can tell
     # whether a PATCH will be allowed without having to attempt one.
     editable = serializers.BooleanField(read_only=True)
+
+    def validate_type(self, value):
+        """The system's own entries are not a caller's to write.
+
+        An assignment is the evidence that round-robin ran; a status change is
+        the evidence a lead arrived or stopped being one. Any key with WRITE
+        scope could otherwise forge them, and forgeable evidence is not
+        evidence. The system writes its own through the model, which is the
+        whole distinction.
+        """
+        # Creation only. A PUT against an existing assignment restates its
+        # type, and refusing that here would answer "cannot be created" to
+        # somebody who is editing — the editability rule already refuses it,
+        # with the reason that actually applies.
+        if self.instance is None and value in SYSTEM_ACTIVITY_TYPES:
+            raise serializers.ValidationError(
+                f'{ActivityType(value).label} entries are written by the CRM '
+                f'itself and cannot be created through the API.'
+            )
+
+        # An entry's kind is what happened. Title and body are corrections;
+        # turning a note into a phone call is rewriting history — and it would
+        # leave a contacted client still flagged as a lead, because the flag
+        # is settled when the entry is written.
+        if self.instance is not None and value != self.instance.type:
+            raise serializers.ValidationError(
+                'An activity\'s type cannot be changed after it is recorded. '
+                'Correct the title or body, or record what actually happened '
+                'as a new entry.'
+            )
+
+        return value
 
     class Meta:
         model = Activity

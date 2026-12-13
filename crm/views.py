@@ -2,7 +2,7 @@ from django.contrib.auth.models import User
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
 from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
-from rest_framework import serializers, status, viewsets
+from rest_framework import mixins, serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
@@ -37,6 +37,7 @@ from crm.serializers import (
 )
 from crm.services.ingest import ReplayRefused, ingest, replay_lead_event
 from crm.services.stats import collect_stats
+from crm.services.timeline import record
 from crm.services.suggest import (
     NotASample,
     RateLimited,
@@ -110,11 +111,38 @@ class ClientViewSet(viewsets.ModelViewSet):
         return max(0, min(requested, MAX_EMBEDDED_ACTIVITIES))
 
 
-class ActivityViewSet(viewsets.ModelViewSet):
+class ActivityViewSet(
+    mixins.CreateModelMixin,
+    mixins.ListModelMixin,
+    mixins.RetrieveModelMixin,
+    mixins.UpdateModelMixin,
+    viewsets.GenericViewSet,
+):
+    """The timeline. Append-only, so there is no destroy here.
+
+    Composed from the mixins it should have rather than being a ModelViewSet
+    that refuses one method: DELETE is then genuinely unsupported and answers
+    405 on its own, instead of being supported and declined. Deleting the only
+    call on a client used to leave them marked contacted with nothing on the
+    record showing contact.
+    """
+
     queryset = Activity.objects.all()
     serializer_class = ActivitySerializer
     filterset_class = ActivityFilter
     pagination_class = ActivityCursorPagination
+
+    def perform_create(self, serializer):
+        """Through the service, so the client keeps up with its own timeline.
+
+        A call logged against a lead nobody had spoken to has to clear the
+        flag, move `last_activity_at` and say on the timeline that it
+        happened. None of that is the serializer's business.
+        """
+        fields = dict(serializer.validated_data)
+        client = fields.pop('client')
+
+        serializer.instance = record(client, **fields)
 
     def perform_update(self, serializer):
         """Refuse edits to anything the timeline treats as immutable.
