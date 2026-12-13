@@ -31,6 +31,31 @@ A_CLIENT = {
 }
 
 
+AN_ACTIVITY = {
+    'id': 'a1111111-1111-4111-8111-111111111111',
+    'client': A_CLIENT['id'],
+    'type': 'PHONE_CALL',
+    'title': 'Call about availability',
+    'body': '',
+    'occurred_at': '2026-12-06T18:00:00Z',
+    'performed_by': 57,
+    'editable': True,
+    'created_at': '2026-12-06T18:00:00Z',
+    'updated_at': '2026-12-06T18:00:00Z',
+}
+
+# What the CRM returns for one client: the record, a bounded slice of the
+# timeline, and the real number of entries behind that slice.
+A_DETAIL = {**A_CLIENT, 'activities': [AN_ACTIVITY], 'activity_count': 4992}
+
+THE_PRIYAS = [
+    {'id': 55, 'name': 'Priya Nair'},
+    {'id': 128, 'name': 'Priya Whitfield'},
+    {'id': 173, 'name': 'Priya Qureshi'},
+    {'id': 200, 'name': 'Priya Siddiqui'},
+]
+
+
 class MockCrmTestCase(unittest.IsolatedAsyncioTestCase):
     """Installs a stand-in CRM and records every request made to it."""
 
@@ -66,6 +91,10 @@ class MockCrmTestCase(unittest.IsolatedAsyncioTestCase):
             'results': [A_CLIENT] if results is None else results,
         }
         self.serve(lambda request: httpx2.Response(200, json=body))
+
+    def serve_json(self, body, status=200):
+        """A CRM returning one record rather than a page."""
+        self.serve(lambda request: httpx2.Response(status, json=body))
 
     def serve_status(self, status, json=None, text=None):
         """A CRM that refuses."""

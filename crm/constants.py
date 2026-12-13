@@ -15,6 +15,15 @@ AGENTS_GROUP_NAME = 'Agents'
 # Where a number arriving without a country code is assumed to be from.
 DEFAULT_PHONE_REGION = 'AE'
 
+# Searching by phone has to survive how people actually type a number. Stored
+# numbers are E.164 — +971564461617 — while a caller types 0564461617, or
+# 056 446 1617, or pastes it with spaces and a country code. Comparing the
+# trailing digits makes all of those find the same record. Nine is the length
+# of a UAE subscriber number, and six is the shortest fragment worth treating
+# as a phone number at all rather than as a name.
+PHONE_MATCH_DIGITS = 9
+MIN_PHONE_SEARCH_DIGITS = 6
+
 # How much of a client's timeline comes back embedded in the client itself,
 # and the most a caller may ask for. A nested collection cannot be paged, so
 # it has to be bounded: the busiest client in the seeded database has 4,992
@@ -54,6 +63,28 @@ EDITABLE_ACTIVITY_TYPES = frozenset({
     ActivityType.PHONE_CALL,
     ActivityType.MEETING,
     ActivityType.NOTE,
+})
+
+
+# Written by the system about itself, not by a person about a conversation.
+# These are the only entries a lead can carry while still being uncontacted,
+# and they are stamped at the moment they happen rather than written up later.
+SYSTEM_ACTIVITY_TYPES = frozenset({
+    ActivityType.ASSIGNMENT,
+    ActivityType.STATUS_CHANGE,
+    ActivityType.REPLAY,
+})
+
+# What it takes to have contacted somebody. A NOTE is not here: writing a note
+# about a lead is something done *about* them, not *to* them, and a lead you
+# have only made notes about is still waiting to hear from you.
+CONTACT_ACTIVITY_TYPES = frozenset({
+    ActivityType.PHONE_CALL,
+    ActivityType.MESSAGE,
+    ActivityType.MEETING,
+    ActivityType.CONTENT_MESSAGE,
+    ActivityType.CONTENT_FILE,
+    ActivityType.CONTENT_PAGE,
 })
 
 

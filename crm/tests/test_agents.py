@@ -1,5 +1,7 @@
 """The agent directory — who the owner ids in every other response belong to."""
 
+from urllib.parse import quote
+
 from django.contrib.auth.models import Group, User
 
 from crm.constants import AGENTS_GROUP_NAME
@@ -219,3 +221,52 @@ class AgentPageSizeCapTests(ApiTestCase):
         results = self.client.get(f'{self.AGENTS_URL}?limit=500').json()['results']
 
         self.assertEqual(len(results), 200)
+
+
+class AgentFullNameSearchTests(ApiTestCase):
+    """A staff name lives in two columns, and people type it as one string.
+
+    Matching the whole string against either column meant "Farah Wehbe" found
+    nobody — it is contained in neither her first name nor her last. That is
+    the first thing anyone types, and the failure was silent: an empty list
+    reads as "no such agent" rather than "try a shorter string".
+    """
+
+    def setUp(self):
+        self.make_agent('agent0001', 'Farah', 'Wehbe')
+        self.make_agent('agent0002', 'Farah', 'Maalouf')
+        self.make_agent('agent0003', 'Rula', 'Wehbe')
+        self.as_read()
+
+    def names_for(self, query):
+        response = self.client.get(f'{self.AGENTS_URL}?name={quote(query)}')
+        self.assertEqual(response.status_code, 200)
+        return sorted(row['name'] for row in response.json()['results'])
+
+    def test_a_full_name_finds_that_person(self):
+        self.assertEqual(self.names_for('Farah Wehbe'), ['Farah Wehbe'])
+
+    def test_case_does_not_matter(self):
+        self.assertEqual(self.names_for('farah wehbe'), ['Farah Wehbe'])
+
+    def test_the_words_may_arrive_in_either_order(self):
+        self.assertEqual(self.names_for('Wehbe Farah'), ['Farah Wehbe'])
+
+    def test_part_of_each_word_is_enough(self):
+        self.assertEqual(self.names_for('far weh'), ['Farah Wehbe'])
+
+    def test_one_word_still_matches_everybody_who_has_it(self):
+        self.assertEqual(
+            self.names_for('Farah'), ['Farah Maalouf', 'Farah Wehbe']
+        )
+        self.assertEqual(
+            self.names_for('Wehbe'), ['Farah Wehbe', 'Rula Wehbe']
+        )
+
+    def test_a_word_that_matches_nobody_narrows_to_nothing(self):
+        """Every word has to land somewhere — otherwise "Farah Nobody" would
+        quietly return every Farah."""
+        self.assertEqual(self.names_for('Farah Nobody'), [])
+
+    def test_extra_whitespace_is_not_a_search_term(self):
+        self.assertEqual(self.names_for('  Farah   Wehbe  '), ['Farah Wehbe'])

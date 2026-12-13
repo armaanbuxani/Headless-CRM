@@ -23,3 +23,8 @@ REQUEST_TIMEOUT_SECONDS = 10.0
 # into a context window rather than onto a screen.
 DEFAULT_PAGE_SIZE = 20
 MAX_PAGE_SIZE = 50
+
+# How much of a client's timeline get_client asks for. The CRM holds its own
+# ceiling and reduces anything larger, so this is a default rather than a cap
+# — that constant lives in the CRM, and this package cannot import it.
+DEFAULT_TIMELINE_LENGTH = 20

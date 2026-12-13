@@ -18,6 +18,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp_server.constants import (
     API_KEY_VAR,
     API_URL_VAR,
+    MAX_PAGE_SIZE,
     REQUEST_TIMEOUT_SECONDS,
 )
 
@@ -131,6 +132,34 @@ async def get(path, params=None):
         return response.json()
 
     raise ToolError(_explain(response))
+
+
+def page_params(limit, cursor=None, **filters):
+    """Query parameters for a list call, with the page size held in range.
+
+    Filters are passed under the names the API uses, and the ones a caller
+    left out are dropped — `None` means unspecified, while `False` is a filter
+    in its own right and survives.
+    """
+    params = {'limit': max(1, min(limit, MAX_PAGE_SIZE))}
+    if cursor is not None:
+        params['cursor'] = cursor
+    params.update({
+        name: value for name, value in filters.items() if value is not None
+    })
+    return params
+
+
+async def fetch_page(path, params=None):
+    """A list endpoint's records, and a token for the next page if there is one.
+
+    Every list tool wants the same two things out of a paginated response.
+    Extracting them here rather than once per tool is the difference between
+    one implementation and three that slowly stop agreeing.
+    """
+    page = await get(path, params)
+
+    return page['results'], cursor_from(page.get('next'))
 
 
 def cursor_from(url):

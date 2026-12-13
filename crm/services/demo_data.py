@@ -19,7 +19,12 @@ from django.contrib.auth.models import Group, User
 from django.db import reset_queries
 from django.utils import timezone
 
-from crm.constants import AGENTS_GROUP_NAME, ActivityType
+from crm.constants import (
+    AGENTS_GROUP_NAME,
+    CONTACT_ACTIVITY_TYPES,
+    SYSTEM_ACTIVITY_TYPES,
+    ActivityType,
+)
 from crm.models import Activity, Client
 
 # How far back the invented history runs.
@@ -35,6 +40,10 @@ DEPARTED_SILENCE_DAYS = 240
 
 # Most conversations happen in the weeks after the enquiry and then stop.
 CLUSTER_DAYS = 21
+
+# How long a person might take to write up something that already happened.
+# Only people: the system stamps its own entries as they occur.
+LOG_DELAY_SECONDS = 2 * 86400
 
 FOLLOW_UP_SHARE = 0.08
 FOLLOW_UP_WINDOW_DAYS = 30
@@ -137,6 +146,17 @@ FIRST_NAMES = (
     'Irina', 'Joseph', 'Hannah', 'Bilal', 'Sana', 'Rohan', 'Nisha', 'William',
     'Sophie', 'Faisal', 'Rania', 'Amir', 'Dalia', 'Jose', 'Camila', 'Nikhil',
     'Pooja', 'Edward', 'Alice', 'Samir', 'Leena',
+    'Adnan', 'Aditi', 'Alya', 'Anil', 'Antonio', 'Asma', 'Ayesha', 'Beatriz',
+    'Benjamin', 'Catherine', 'Cheng', 'Clara', 'Damian', 'Deepak', 'Dmitri',
+    'Elena', 'Elias', 'Esther', 'Ethan', 'Farid', 'Fiona', 'Gabriel', 'Gauri',
+    'George', 'Hamza', 'Harini', 'Henry', 'Ibrahim', 'Isabel', 'Jasmine',
+    'Javier', 'Jing', 'Julia', 'Kabir', 'Katya', 'Lakshmi', 'Lucas', 'Lucia',
+    'Madhav', 'Marcus', 'Mariana', 'Martin', 'Meera', 'Miguel', 'Nour',
+    'Oksana', 'Patrick', 'Paulo', 'Rachel', 'Rafael', 'Rashid', 'Ravi',
+    'Rebecca', 'Reem', 'Ricardo', 'Rita', 'Sadia', 'Salim', 'Samantha',
+    'Sebastian', 'Shireen', 'Simon', 'Sneha', 'Stephanie', 'Suresh', 'Talia',
+    'Tomas', 'Usman', 'Valeria', 'Victor', 'Wei', 'Xiao', 'Yasmin', 'Younis',
+    'Zara', 'Zoya', 'Adam', 'Bruno', 'Celine', 'Dario',
 )
 
 LAST_NAMES = (
@@ -150,6 +170,19 @@ LAST_NAMES = (
     'Ashworth', 'Delaney', 'Mahmoud', 'Zayed', 'Fernandes', 'Dsouza',
     'Baptiste', 'Moreau', 'Kapoor', 'Joshi', 'Pennington', 'Kavanagh',
     'Othman', 'Barakat',
+    'Abdullah', 'Acosta', 'Aguilar', 'Ahmadi', 'Alvarez', 'Anand', 'Ansari',
+    'Arnold', 'Bakshi', 'Barros', 'Beckett', 'Bhatt', 'Blackwood', 'Carvalho',
+    'Castillo', 'Cavendish', 'Chandran', 'Costa', 'Cunningham', 'Dallas',
+    'Deshmukh', 'Dominguez', 'Eldridge', 'Escobar', 'Farooq', 'Ferreira',
+    'Gallagher', 'Ganesan', 'Gomes', 'Grigoryan', 'Gupta', 'Hadid',
+    'Hargreaves', 'Hashmi', 'Hernandez', 'Hoffmann', 'Ibrahim', 'Ishikawa',
+    'Jayaraman', 'Karimi', 'Kaur', 'Kowalski', 'Krishnan', 'Lambert',
+    'Larsson', 'Leclerc', 'Mahmood', 'Malhotra', 'Marchetti', 'Marsden',
+    'Medeiros', 'Mughal', 'Nakamura', 'Navarro', 'Nguyen', 'Oyelaran',
+    'Padilla', 'Pannu', 'Pashchenko', 'Prasad', 'Radcliffe', 'Ramirez',
+    'Rastogi', 'Rodrigues', 'Romano', 'Rossi', 'Salvatore', 'Santos',
+    'Schneider', 'Sebastian', 'Sheikh', 'Silva', 'Subramanian', 'Thakur',
+    'Thornton', 'Varghese', 'Vasquez', 'Wadsworth', 'Yamamoto', 'Zhukov',
 )
 
 
@@ -190,6 +223,24 @@ class AgentPools:
     current_weight: tuple
 
 
+# Staff names, deliberately sharing nothing with the pools the clients are
+# drawn from. Built the other way round at first — reusing FIRST_NAMES and
+# LAST_NAMES — which made every agent name also a client name, so "who is
+# assigned to Priya" could not be read as a question about an agent at all:
+# 16,596 clients match that name. Disjoint pools make a staff name mean one
+# thing.
+AGENT_FIRST_NAMES = (
+    'Rami', 'Dina', 'Farah', 'Imran', 'Nadia', 'Salma', 'Zaid', 'Hiba',
+    'Karim', 'Yara', 'Basel', 'Lina', 'Tamer', 'Mona', 'Adel', 'Rula',
+    'Wael', 'Soraya', 'Nabil', 'Jamila',
+)
+
+AGENT_LAST_NAMES = (
+    'Hourani', 'Chalhoub', 'Tabet', 'Sarkis', 'Maalouf', 'Khoury', 'Rizk',
+    'Sayegh', 'Bitar', 'Zogby', 'Fakhoury', 'Ghanem', 'Halabi', 'Kassab',
+    'Mouawad', 'Nahas', 'Srour', 'Tannous', 'Wehbe', 'Zeidan',
+)
+
 # Every given name against every surname, shuffled once. The order has to be
 # stable across runs and across processes, so it comes from a generator of this
 # module's own rather than from the seeded one the client loop uses: drawing
@@ -197,7 +248,9 @@ class AgentPools:
 # million rows than the ones Phase 3 was benchmarked against.
 AGENT_NAME_SEED = 20261213
 
-AGENT_NAMES = [(first, last) for last in LAST_NAMES for first in FIRST_NAMES]
+AGENT_NAMES = [
+    (first, last) for last in AGENT_LAST_NAMES for first in AGENT_FIRST_NAMES
+]
 random.Random(AGENT_NAME_SEED).shuffle(AGENT_NAMES)
 
 
@@ -205,11 +258,11 @@ def agent_name(number):
     """The name agent N carries.
 
     Walking a pre-shuffled list rather than indexing the two pools directly:
-    `FIRST_NAMES[n % 60]` with `LAST_NAMES[n // 60]` is unique, but it gives
-    the first sixty agents the same surname, which reads as generated the
-    moment anyone scrolls the list.
+    `AGENT_FIRST_NAMES[n % 20]` with `AGENT_LAST_NAMES[n // 20]` is unique,
+    but it gives the first twenty agents the same surname, which reads as
+    generated the moment anyone scrolls the list.
 
-    3,600 pairs against a few hundred agents, so names stay distinct.
+    400 pairs against a few hundred agents, so names stay distinct.
     """
     return AGENT_NAMES[(number - 1) % len(AGENT_NAMES)]
 
@@ -338,6 +391,16 @@ def seed(*, clients, agents, batch_size, random_seed, as_of=None, progress=None)
     types = tuple(ACTIVITY_WEIGHTS)
     type_weights = tuple(ACTIVITY_WEIGHTS.values())
 
+    # The same mix with everything that is not contact removed, used for the
+    # one entry every contacted client is guaranteed to have.
+    contact_types = tuple(
+        kind for kind in ACTIVITY_WEIGHTS if kind in CONTACT_ACTIVITY_TYPES
+    )
+    contact_weights = tuple(
+        weight for kind, weight in ACTIVITY_WEIGHTS.items()
+        if kind in CONTACT_ACTIVITY_TYPES
+    )
+
     # 2% of all clients, but drawn only from a 45-day window, so the rate
     # inside that window is what has to be scaled up.
     uncontacted_rate = min(
@@ -371,18 +434,39 @@ def seed(*, clients, agents, batch_size, random_seed, as_of=None, progress=None)
                     else from_everyone[offset]
                 )
 
-                count = rng.randint(tier.min_activities, tier.max_activities)
-                times = [created]
-                for _ in range(count - 1):
-                    if tier.ongoing:
-                        gap = rng.random() * lifetime
-                    else:
-                        gap = min(rng.expovariate(1 / cluster_seconds), lifetime)
-                    times.append(created + timedelta(seconds=gap))
-
                 uncontacted = (
                     created > uncontacted_after and rng.random() < uncontacted_rate
                 )
+
+                if uncontacted:
+                    # Nothing has happened to this lead but arriving. Two
+                    # entries, both stamped at the moment it landed — exactly
+                    # what the live ingest path writes. A lead with a logged
+                    # viewing on its timeline is not a lead nobody has spoken
+                    # to, and the two used to be drawn independently.
+                    times = [created, created]
+                else:
+                    # At least two: the assignment, then something that is
+                    # genuinely contact. "Contacted" with nothing but an
+                    # assignment on the record was the other half of the same
+                    # contradiction.
+                    count = max(
+                        2, rng.randint(tier.min_activities, tier.max_activities)
+                    )
+                    times = [created]
+                    for _ in range(count - 1):
+                        if tier.ongoing:
+                            gap = rng.random() * lifetime
+                        else:
+                            gap = rng.expovariate(1 / cluster_seconds)
+                            if gap > lifetime:
+                                # Clamping to the ceiling piled thousands of
+                                # activities onto one instant, which is how a
+                                # flat timestamp ends up repeated across
+                                # unrelated records.
+                                gap = rng.random() * lifetime
+                        times.append(created + timedelta(seconds=gap))
+
                 follow_up = None
                 if not uncontacted and rng.random() < FOLLOW_UP_SHARE:
                     follow_up = now + timedelta(
@@ -407,27 +491,49 @@ def seed(*, clients, agents, batch_size, random_seed, as_of=None, progress=None)
                     updated_at=created,
                 )
                 batch.append(client)
-                plans.append((client.id, owner_id, times))
+                plans.append((client.id, owner_id, times, uncontacted))
 
             Client.objects.bulk_create(batch, batch_size=batch_size)
             written['clients'] += len(batch)
 
-            follow_on = sum(len(times) for _, _, times in plans) - len(plans)
+            reached = [plan for plan in plans if not plan[3]]
+            # One guaranteed contact each, then the ordinary mix for whatever
+            # follows it.
+            first_contacts = iter(
+                rng.choices(contact_types, contact_weights, k=len(reached))
+            )
+            follow_on = sum(len(plan[2]) for plan in reached) - 2 * len(reached)
             picked_types = iter(rng.choices(types, type_weights, k=follow_on))
 
-            for client_id, owner_id, times in plans:
+            for client_id, owner_id, times, is_uncontacted in plans:
                 for index, happened in enumerate(times):
-                    if index == 0:
+                    if is_uncontacted:
+                        kind = (
+                            ActivityType.STATUS_CHANGE if index == 0
+                            else ActivityType.ASSIGNMENT
+                        )
+                        actor = None
+                    elif index == 0:
                         kind, actor = ActivityType.ASSIGNMENT, None
+                    elif index == 1:
+                        kind, actor = next(first_contacts), owner_id
                     else:
                         kind = next(picked_types)
                         actor = None if kind == ActivityType.STATUS_CHANGE else owner_id
 
-                    # Logged a little after the fact, sometimes a day or two —
-                    # which is the whole reason timelines order by occurred_at.
-                    logged = min(
-                        happened + timedelta(minutes=rng.randrange(2880)), now
-                    )
+                    if kind in SYSTEM_ACTIVITY_TYPES:
+                        # The system records itself as it happens. Only a
+                        # person writes something up hours later.
+                        logged = happened
+                    else:
+                        # Logged a little after the fact, sometimes a day or
+                        # two — the whole reason timelines order by
+                        # occurred_at. Drawn inside the room available rather
+                        # than clamped to now, which used to stack thousands
+                        # of records on a single timestamp.
+                        room = max((now - happened).total_seconds(), 0.0)
+                        delay = rng.random() * min(LOG_DELAY_SECONDS, room)
+                        logged = happened + timedelta(seconds=delay)
                     pending.append(Activity(
                         id=_uuid(rng),
                         client_id=client_id,

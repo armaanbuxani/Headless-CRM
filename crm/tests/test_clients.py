@@ -1,6 +1,7 @@
 """owner_name on a client: who holds this lead, without a second request."""
 
 from datetime import timedelta
+from urllib.parse import quote
 
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -365,3 +366,84 @@ class TimelineLimitReachesPostgresTests(ApiTestCase):
             self.client.get(f'{self.CLIENTS_URL}/{quiet.id}')
 
         self.assertEqual(busy, len(captured.captured_queries))
+
+
+class SearchBoxTests(ApiTestCase):
+    """`?q=` — one box across name, phone and email.
+
+    A million clients drawn from a finite pool of names means a name is not
+    an identifier: 277 of them are called Priya Nair. The phone number is what
+    tells two of them apart, which is why a search that reads only names is
+    not a search.
+    """
+
+    def setUp(self):
+        self.target = self.make_crm_client(
+            'Laura Volkov',
+            email='laura.volkov780793@example.com',
+            phone='+971564461617',
+        )
+        self.namesake = self.make_crm_client(
+            'Laura Volkov',
+            email='laura.volkov112233@example.com',
+            phone='+971500000001',
+        )
+        self.stranger = self.make_crm_client(
+            'Omar Haddad',
+            email='omar.haddad445566@example.com',
+            phone='+971586780793',
+        )
+        self.as_read()
+
+    def found(self, query):
+        response = self.client.get(f'{self.CLIENTS_URL}?q={quote(query)}')
+        self.assertEqual(response.status_code, 200)
+        return {row['phone'] for row in response.json()['results']}
+
+    def test_a_name_finds_everybody_of_that_name(self):
+        self.assertEqual(
+            self.found('Laura Volkov'),
+            {self.target.phone, self.namesake.phone},
+        )
+
+    def test_an_email_finds_exactly_one(self):
+        self.assertEqual(self.found(self.target.email), {self.target.phone})
+
+    def test_a_phone_number_finds_one_however_it_is_typed(self):
+        """Stored as E.164, typed as whatever was to hand."""
+        for typed in (
+            '+971564461617',
+            '0564461617',
+            '564461617',
+            '056 446 1617',
+            '+971 56 446 1617',
+            '056-446-1617',
+        ):
+            with self.subTest(typed=typed):
+                self.assertEqual(self.found(typed), {self.target.phone})
+
+    def test_an_email_is_not_read_as_a_phone_number(self):
+        """The address carries a run of digits too. Matching on those found
+        two strangers whose numbers happened to end the same way — which is
+        how this was caught, by searching for a real address and getting
+        three people back."""
+        self.assertNotIn(self.stranger.phone, self.found(self.target.email))
+
+    def test_a_digit_run_too_short_to_be_a_number_is_not_treated_as_one(self):
+        self.assertEqual(self.found('12345'), set())
+
+    def test_an_empty_search_filters_nothing(self):
+        self.assertEqual(len(self.found('')), 3)
+
+    def test_the_precise_name_filter_still_exists(self):
+        response = self.client.get(f'{self.CLIENTS_URL}?name=Omar')
+
+        phones = {row['phone'] for row in response.json()['results']}
+
+        self.assertEqual(phones, {self.stranger.phone})
+
+    def test_nobody_matching_is_an_empty_list_not_an_error(self):
+        response = self.client.get(f'{self.CLIENTS_URL}?q=nobodyatall')
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()['results'], [])
