@@ -1,8 +1,17 @@
 """owner_name on a client: who holds this lead, without a second request."""
 
+from datetime import timedelta
+
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
+from django.utils import timezone
 
+from crm.constants import (
+    DEFAULT_EMBEDDED_ACTIVITIES,
+    MAX_EMBEDDED_ACTIVITIES,
+    ActivityType,
+)
+from crm.models import Activity
 from crm.tests.base import ApiTestCase
 
 
@@ -97,3 +106,262 @@ class OwnerNameCostTests(ApiTestCase):
 
     def test_the_query_count_does_not_grow_with_the_page(self):
         self.assertEqual(self.queries_for(20), self.queries_for(1))
+
+
+class EmbeddedTimelineTests(ApiTestCase):
+    """The detail response carries a slice of the timeline, never all of it.
+
+    A collection nested inside a record cannot be paged. The busiest client in
+    the seeded database has 4,992 activities, which made one response 1,586 KB
+    — fine for a database client, impossible for anything with a context
+    window.
+    """
+
+    TOTAL = MAX_EMBEDDED_ACTIVITIES + 25
+
+    def setUp(self):
+        self.agent = self.make_agent('agent0001', 'Priya', 'Nair')
+        self.crm_client = self.make_crm_client('Busy person', owner=self.agent)
+        now = timezone.now()
+        Activity.objects.bulk_create([
+            Activity(
+                client=self.crm_client,
+                type=ActivityType.NOTE,
+                title=f'Note {number}',
+                occurred_at=now - timedelta(minutes=number),
+            )
+            for number in range(self.TOTAL)
+        ])
+        self.url = f'{self.CLIENTS_URL}/{self.crm_client.id}'
+        self.as_read()
+
+    def get(self, query=''):
+        response = self.client.get(f'{self.url}{query}')
+        self.assertEqual(response.status_code, 200)
+        return response.json()
+
+    def test_the_default_slice_is_bounded(self):
+        body = self.get()
+
+        self.assertEqual(len(body['activities']), DEFAULT_EMBEDDED_ACTIVITIES)
+
+    def test_the_count_is_the_real_total_not_the_slice(self):
+        """Otherwise a caller cannot tell a short timeline from a truncated
+        one, which is the whole point of sending the number."""
+        body = self.get()
+
+        self.assertEqual(body['activity_count'], self.TOTAL)
+        self.assertNotEqual(body['activity_count'], len(body['activities']))
+
+    def test_the_slice_is_the_newest_entries(self):
+        """A slice of an unordered queryset is an arbitrary twenty rows that
+        look correct."""
+        body = self.get()
+
+        occurred = [row['occurred_at'] for row in body['activities']]
+
+        self.assertEqual(occurred, sorted(occurred, reverse=True))
+        self.assertEqual(body['activities'][0]['title'], 'Note 0')
+
+    def test_newest_means_when_it_happened_not_when_it_was_typed(self):
+        """A call logged this morning about last week belongs last week. The
+        two orderings agree on tidily-built data, which is exactly why a test
+        built only from tidy data would not notice them diverging."""
+        Activity.objects.create(
+            client=self.crm_client,
+            type=ActivityType.PHONE_CALL,
+            title='Backdated call',
+            occurred_at=timezone.now() - timedelta(days=7),
+        )
+
+        titles = [row['title'] for row in self.get()['activities']]
+
+        self.assertNotIn('Backdated call', titles)
+
+    def test_one_client_never_sees_another_s_timeline(self):
+        other = self.make_crm_client('Somebody else', owner=self.agent)
+        Activity.objects.create(
+            client=other,
+            type=ActivityType.NOTE,
+            title='Not yours',
+            occurred_at=timezone.now(),
+        )
+
+        body = self.get()
+
+        self.assertNotIn('Not yours', [row['title'] for row in body['activities']])
+        self.assertEqual(body['activity_count'], self.TOTAL)
+
+    def test_a_short_timeline_comes_back_whole(self):
+        quiet = self.make_crm_client('Three things', owner=self.agent)
+        for number in range(3):
+            Activity.objects.create(
+                client=quiet,
+                type=ActivityType.NOTE,
+                occurred_at=timezone.now() - timedelta(minutes=number),
+            )
+
+        body = self.client.get(f'{self.CLIENTS_URL}/{quiet.id}').json()
+
+        self.assertEqual(len(body['activities']), 3)
+        self.assertEqual(body['activity_count'], 3)
+
+    def test_exactly_the_default_comes_back_whole_and_unhinted(self):
+        """No paging affordance here by design: the response says nothing
+        about a next page, because the full timeline has its own endpoint."""
+        exact = self.make_crm_client('Exactly twenty', owner=self.agent)
+        for number in range(DEFAULT_EMBEDDED_ACTIVITIES):
+            Activity.objects.create(
+                client=exact,
+                type=ActivityType.NOTE,
+                occurred_at=timezone.now() - timedelta(minutes=number),
+            )
+
+        body = self.client.get(f'{self.CLIENTS_URL}/{exact.id}').json()
+
+        self.assertEqual(len(body['activities']), DEFAULT_EMBEDDED_ACTIVITIES)
+        self.assertEqual(body['activity_count'], DEFAULT_EMBEDDED_ACTIVITIES)
+        self.assertNotIn('next', body)
+        self.assertNotIn('next_cursor', body)
+
+    def test_the_count_follows_what_is_actually_there(self):
+        before = self.get()['activity_count']
+
+        Activity.objects.create(
+            client=self.crm_client,
+            type=ActivityType.NOTE,
+            occurred_at=timezone.now(),
+        )
+
+        self.assertEqual(self.get()['activity_count'], before + 1)
+
+    def test_a_caller_may_ask_for_more(self):
+        body = self.get('?activities=50')
+
+        self.assertEqual(len(body['activities']), 50)
+
+    def test_asking_for_one_gets_the_most_recent(self):
+        body = self.get('?activities=1')
+
+        self.assertEqual(len(body['activities']), 1)
+        self.assertEqual(body['activities'][0]['title'], 'Note 0')
+
+    def test_an_empty_parameter_means_unspecified(self):
+        body = self.get('?activities=')
+
+        self.assertEqual(len(body['activities']), DEFAULT_EMBEDDED_ACTIVITIES)
+
+    def test_asking_for_none_returns_the_record_alone(self):
+        body = self.get('?activities=0')
+
+        self.assertEqual(body['activities'], [])
+        self.assertEqual(body['activity_count'], self.TOTAL)
+        self.assertEqual(body['name'], 'Busy person')
+
+    def test_asking_for_too_many_is_reduced_rather_than_refused(self):
+        body = self.get(f'?activities={self.TOTAL * 10}')
+
+        self.assertEqual(len(body['activities']), MAX_EMBEDDED_ACTIVITIES)
+
+    def test_a_negative_number_is_treated_as_none(self):
+        self.assertEqual(self.get('?activities=-5')['activities'], [])
+
+    def test_a_value_that_is_not_a_number_is_refused(self):
+        response = self.client.get(f'{self.url}?activities=lots')
+
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('whole number', response.json()['activities'])
+
+    def test_a_client_with_no_history_reads_as_empty_not_missing(self):
+        quiet = self.make_crm_client('Nothing yet', owner=self.agent)
+
+        body = self.client.get(f'{self.CLIENTS_URL}/{quiet.id}').json()
+
+        self.assertEqual(body['activities'], [])
+        self.assertEqual(body['activity_count'], 0)
+
+    def test_the_list_endpoint_carries_no_timeline_at_all(self):
+        row = self.client.get(self.CLIENTS_URL).json()['results'][0]
+
+        self.assertNotIn('activities', row)
+        self.assertNotIn('activity_count', row)
+
+    def test_the_parameter_is_ignored_by_the_list_endpoint(self):
+        row = self.client.get(f'{self.CLIENTS_URL}?activities=5').json()['results'][0]
+
+        self.assertNotIn('activities', row)
+
+    def test_the_parameter_does_not_reach_the_activities_endpoint(self):
+        """/v1/activities pages by cursor and keeps its own rules."""
+        response = self.client.get(
+            f'{self.ACTIVITIES_URL}?client={self.crm_client.id}&activities=5'
+        )
+
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertIn('next', body)
+        self.assertNotEqual(len(body['results']), 5)
+
+
+class TimelineLimitReachesPostgresTests(ApiTestCase):
+    """The bound has to be in the SQL.
+
+    Slicing a prefetched relation in Python returns twenty rows after fetching
+    all of them: it fixes the response and leaves the cost, which is this fix
+    looking finished without being it.
+    """
+
+    def setUp(self):
+        self.crm_client = self.make_crm_client('Busy person')
+        now = timezone.now()
+        Activity.objects.bulk_create([
+            Activity(
+                client=self.crm_client,
+                type=ActivityType.NOTE,
+                occurred_at=now - timedelta(minutes=number),
+            )
+            for number in range(200)
+        ])
+        self.as_read()
+
+    def timeline_sql(self, query=''):
+        with CaptureQueriesContext(connection) as captured:
+            response = self.client.get(f'{self.CLIENTS_URL}/{self.crm_client.id}{query}')
+            self.assertEqual(response.status_code, 200)
+        self.queries = captured.captured_queries
+        return next(
+            q['sql'] for q in self.queries
+            if 'crm_activity' in q['sql'] and 'COUNT' not in q['sql'].upper()
+        )
+
+    def test_the_limit_is_in_the_query(self):
+        self.assertIn(f'LIMIT {DEFAULT_EMBEDDED_ACTIVITIES}', self.timeline_sql())
+
+    def test_a_requested_limit_reaches_the_query(self):
+        self.assertIn('LIMIT 7', self.timeline_sql('?activities=7'))
+
+    def test_the_total_is_counted_in_postgres_not_in_python(self):
+        """len() of a loaded list would be correct, and would also mean
+        loading every row — the cost this sub-phase exists to remove."""
+        self.timeline_sql()
+
+        counting = [
+            q['sql'] for q in self.queries
+            if 'crm_activity' in q['sql'] and 'COUNT' in q['sql'].upper()
+        ]
+
+        self.assertEqual(len(counting), 1)
+        self.assertNotIn('LIMIT', counting[0].upper())
+
+    def test_the_cost_does_not_grow_with_the_size_of_the_timeline(self):
+        """Compared against a quiet client rather than pinned to a number: an
+        absolute count breaks the first time anything unrelated adds a query,
+        and the property that matters is that history is free."""
+        self.timeline_sql()
+        busy = len(self.queries)
+
+        quiet = self.make_crm_client('Nothing yet')
+        with CaptureQueriesContext(connection) as captured:
+            self.client.get(f'{self.CLIENTS_URL}/{quiet.id}')
+
+        self.assertEqual(busy, len(captured.captured_queries))

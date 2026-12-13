@@ -1,7 +1,9 @@
 from django.contrib.auth.models import User
+from drf_spectacular.utils import extend_schema_field
 from rest_framework import serializers
 from rest_framework.validators import UniqueValidator
 
+from crm.constants import DEFAULT_EMBEDDED_ACTIVITIES
 from crm.models import (
     Activity,
     Client,
@@ -94,12 +96,42 @@ class ClientSerializer(serializers.ModelSerializer):
 
 
 class ClientDetailSerializer(ClientSerializer):
-    """Adds the timeline. Detail only — a list of these would be enormous."""
+    """Adds a bounded slice of the timeline, newest first.
 
-    activities = ActivitySerializer(many=True, read_only=True)
+    Bounded because a collection nested inside a record cannot be paged. The
+    busiest client in the seeded database has 4,992 activities, and returning
+    all of them made a single response 1,586 KB — fine for a database client,
+    impossible for anything with a context window. The whole timeline lives at
+    /v1/activities?client=, which is ordered, filterable and paged.
+    """
+
+    activities = serializers.SerializerMethodField()
+    activity_count = serializers.SerializerMethodField()
 
     class Meta(ClientSerializer.Meta):
-        fields = ClientSerializer.Meta.fields + ('activities',)
+        fields = ClientSerializer.Meta.fields + ('activities', 'activity_count')
+
+    @extend_schema_field(ActivitySerializer(many=True))
+    def get_activities(self, client):
+        limit = self.context.get('activity_limit', DEFAULT_EMBEDDED_ACTIVITIES)
+
+        # Ordered here rather than leaning on Meta.ordering: a slice of an
+        # unordered queryset is an arbitrary twenty rows that look correct.
+        # The slice is on the queryset, so the LIMIT reaches Postgres instead
+        # of fetching five thousand rows and discarding most of them.
+        timeline = client.activities.order_by('-occurred_at')[:limit]
+
+        return ActivitySerializer(timeline, many=True).data
+
+    def get_activity_count(self, client) -> int:
+        """The real total, so a caller knows what the slice left out.
+
+        Cheap only because this is one client behind the foreign-key index —
+        Phase 3 measured the 4,992-activity whale at 0.42 ms. The list
+        endpoints cannot do this without counting a million rows, which is
+        why they page by cursor and report no total at all.
+        """
+        return client.activities.count()
 
 
 class SourceAdapterSerializer(serializers.ModelSerializer):

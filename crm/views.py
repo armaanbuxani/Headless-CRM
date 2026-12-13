@@ -1,14 +1,19 @@
 from django.contrib.auth.models import User
 from django.shortcuts import get_object_or_404
 from drf_spectacular.types import OpenApiTypes
-from drf_spectacular.utils import OpenApiParameter, extend_schema
+from drf_spectacular.utils import OpenApiParameter, extend_schema, extend_schema_view
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from crm.constants import AGENTS_GROUP_NAME, LeadEventStatus
+from crm.constants import (
+    AGENTS_GROUP_NAME,
+    DEFAULT_EMBEDDED_ACTIVITIES,
+    MAX_EMBEDDED_ACTIVITIES,
+    LeadEventStatus,
+)
 from crm.filters import ActivityFilter, AgentFilter, ClientFilter
 from crm.models import (
     Activity,
@@ -41,6 +46,23 @@ from crm.services.suggest import (
 )
 
 
+@extend_schema_view(
+    retrieve=extend_schema(
+        parameters=[
+            OpenApiParameter(
+                name='activities',
+                type=OpenApiTypes.INT,
+                description=(
+                    'How many of the most recent timeline entries to embed. '
+                    'Defaults to 20; a larger value is reduced to the maximum '
+                    'rather than refused, and 0 returns the record alone. '
+                    '`activity_count` always reports the real total, and the '
+                    'whole timeline is at /v1/activities?client=.'
+                ),
+            ),
+        ],
+    ),
+)
 class ClientViewSet(viewsets.ModelViewSet):
     queryset = Client.objects.all()
     serializer_class = ClientSerializer
@@ -55,12 +77,37 @@ class ClientViewSet(viewsets.ModelViewSet):
         # Every response carries owner_name, so the owner is joined rather
         # than fetched per row — otherwise a page of twenty clients costs
         # twenty extra queries and the cost grows with the page size.
-        queryset = super().get_queryset().select_related('owner')
-        if self.action == 'retrieve':
-            # The detail response nests the timeline. Prefetching keeps it at
-            # two queries instead of one per activity.
-            return queryset.prefetch_related('activities')
-        return queryset
+        #
+        # The timeline is deliberately not prefetched. Prefetching exists to
+        # stop an N+1 across many parents; a detail response has one, and a
+        # prefetched relation loads every activity before the slice can throw
+        # them away — which is this fix looking finished without being it.
+        return super().get_queryset().select_related('owner')
+
+    def get_serializer_context(self):
+        context = super().get_serializer_context()
+        context['activity_limit'] = self.requested_activity_limit()
+        return context
+
+    def requested_activity_limit(self):
+        """How much timeline the caller asked for, within what we will give.
+
+        Clamped rather than refused, matching how pagination treats an
+        oversized `limit` — an unreasonable number is a caller who wants
+        plenty, not a caller who wants an error.
+        """
+        raw = self.request.query_params.get('activities')
+        # An empty value is what a form sends for a field nobody filled in.
+        # That is a caller who did not specify, not one who got it wrong.
+        if raw is None or raw.strip() == '':
+            return DEFAULT_EMBEDDED_ACTIVITIES
+
+        try:
+            requested = int(raw)
+        except (TypeError, ValueError):
+            raise ValidationError({'activities': 'Must be a whole number.'})
+
+        return max(0, min(requested, MAX_EMBEDDED_ACTIVITIES))
 
 
 class ActivityViewSet(viewsets.ModelViewSet):

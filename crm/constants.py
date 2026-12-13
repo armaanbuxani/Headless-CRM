@@ -15,6 +15,14 @@ AGENTS_GROUP_NAME = 'Agents'
 # Where a number arriving without a country code is assumed to be from.
 DEFAULT_PHONE_REGION = 'AE'
 
+# How much of a client's timeline comes back embedded in the client itself,
+# and the most a caller may ask for. A nested collection cannot be paged, so
+# it has to be bounded: the busiest client in the seeded database has 4,992
+# activities, which made one record 1,586 KB. The whole timeline is at
+# /v1/activities?client=.
+DEFAULT_EMBEDDED_ACTIVITIES = 20
+MAX_EMBEDDED_ACTIVITIES = 100
+
 # How far back /v1/stats looks when the caller does not name a window. The
 # resolved window is echoed in every response, so a default is never silent.
 STATS_DEFAULT_WINDOW_DAYS = 7
