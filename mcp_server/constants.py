@@ -12,3 +12,14 @@ SERVER_VERSION = '0.1.0'
 # written anywhere new.
 API_URL_VAR = 'CRM_API_URL'
 API_KEY_VAR = 'CRM_API_KEY'
+
+# How long to wait on the CRM before giving up. A model waiting on a hung
+# request cannot tell slow from broken, and neither can the person who asked
+# it the question — a timeout turns silence into a sentence it can report.
+REQUEST_TIMEOUT_SECONDS = 10.0
+
+# How many records a tool returns in one call, and the ceiling a caller may
+# ask for. The API's own cap is 200; this is lower because every record goes
+# into a context window rather than onto a screen.
+DEFAULT_PAGE_SIZE = 20
+MAX_PAGE_SIZE = 50
